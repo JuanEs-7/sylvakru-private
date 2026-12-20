@@ -21,6 +21,9 @@ import 'package:sylvakru/portrait_view/sleep_timer.dart';
 import 'package:sylvakru/base/widgets/my_sheet.dart';
 import 'package:sylvakru/l10n/generated/app_localizations.dart';
 import 'package:sylvakru/base/widgets/lyric_list_view.dart';
+import 'package:sylvakru/base/services/lyric_bridge_service.dart';
+import 'package:sylvakru/base/services/jam_bridge_service.dart';
+import 'package:sylvakru/base/widgets/jam_session_sheet.dart';
 import 'package:sylvakru/base/my_audio_metadata.dart';
 import 'package:sylvakru/base/data/playlist.dart';
 import 'package:sylvakru/base/widgets/seekbar.dart';
@@ -380,11 +383,20 @@ class _PortraitLyricsPageState extends State<PortraitLyricsPage> {
                     if (!value) {
                       return SizedBox.shrink();
                     }
-                    return LyricsListView(
-                      key: ValueKey(currentSong),
-                      expanded: expanded,
-                      lines: currentSong.parsedLyrics!.lines,
-                      isKaraoke: currentSong.parsedLyrics!.isKaraoke,
+                    return ValueListenableBuilder<int>(
+                      valueListenable: lyricBridge.lyricsRevisionNotifier,
+                      builder: (context, rev, _) {
+                        final parsed = currentSong.parsedLyrics;
+                        if (parsed == null) {
+                          return SizedBox.shrink();
+                        }
+                        return LyricsListView(
+                          key: ValueKey('${currentSong.id}:$rev'),
+                          expanded: expanded,
+                          lines: parsed.lines,
+                          isKaraoke: parsed.isKaraoke,
+                        );
+                      },
                     );
                   },
                 ),
@@ -436,6 +448,7 @@ class _PortraitLyricsPageState extends State<PortraitLyricsPage> {
           children: [
             SizedBox(width: 25),
             FavoriteButton(),
+            _jamActionButton(context),
             IconButton(
               color: lyricsPageForegroundColor.value,
               onPressed: () {
@@ -445,6 +458,8 @@ class _PortraitLyricsPageState extends State<PortraitLyricsPage> {
             ),
             remainTimesText(textColor: lyricsPageForegroundColor.value),
             Spacer(),
+            _lyricBridgeTranslateButton(currentSong, compact: true),
+            _lyricBridgeRomanizeButton(compact: true),
             IconButton(
               color: lyricsPageForegroundColor.value,
               onPressed: () {
@@ -859,6 +874,21 @@ class _PortraitLyricsPageState extends State<PortraitLyricsPage> {
         ),
 
         Positioned(
+          left: 20,
+          bottom: 44,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _lyricBridgeTranslateButton(currentSong, compact: false),
+              const SizedBox(width: 8),
+              _lyricBridgeRomanizeButton(compact: false),
+              const SizedBox(width: 8),
+              _jamActionButton(context, pillStyle: true),
+            ],
+          ),
+        ),
+
+        Positioned(
           right: 25,
           bottom: 40,
           child: ValueListenableBuilder(
@@ -883,6 +913,282 @@ class _PortraitLyricsPageState extends State<PortraitLyricsPage> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _lyricBridgeTranslateButton(
+    MyAudioMetadata? currentSong, {
+    required bool compact,
+  }) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        lyricBridge.isConfiguredNotifier,
+        lyricBridge.translationEnabledNotifier,
+        lyricBridge.isTranslatingNotifier,
+        lyricsPageForegroundColor.valueNotifier,
+      ]),
+      builder: (context, _) {
+        if (!lyricBridge.isConfigured) return const SizedBox.shrink();
+        final enabled = lyricBridge.translationEnabledNotifier.value;
+        final loading = lyricBridge.isTranslatingNotifier.value;
+        final fg = lyricsPageForegroundColor.value;
+
+        void onTap() {
+          tryVibrate();
+          lyricBridge.toggleTranslation();
+          if (lyricBridge.translationEnabledNotifier.value &&
+              currentSong != null) {
+            lyricBridge.enrichLyricsForSong(currentSong);
+          }
+        }
+
+        void onLongPress() {
+          if (currentSong == null) return;
+          tryVibrate();
+          showCenterMessage('Retranslating lyrics...');
+          lyricBridge.enrichLyricsForSong(currentSong, forceRefresh: true);
+        }
+
+        if (compact) {
+          return GestureDetector(
+            onLongPress: onLongPress,
+            child: IconButton(
+              tooltip: 'Translate (hold to retranslate)',
+              onPressed: onTap,
+              icon: loading
+                  ? SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: fg,
+                      ),
+                    )
+                  : Icon(
+                      Icons.translate_rounded,
+                      size: 22,
+                      color: enabled ? Colors.lightGreenAccent : fg.withAlpha(150),
+                    ),
+            ),
+          );
+        }
+
+        return GestureDetector(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: enabled
+                  ? Colors.lightGreenAccent.withAlpha(42)
+                  : Colors.black.withAlpha(80),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: enabled
+                    ? Colors.lightGreenAccent.withAlpha(160)
+                    : fg.withAlpha(70),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (loading)
+                  SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: fg,
+                    ),
+                  )
+                else
+                  Icon(
+                    Icons.translate_rounded,
+                    size: 18,
+                    color: enabled ? Colors.lightGreenAccent : fg,
+                  ),
+                const SizedBox(width: 6),
+                Text(
+                  lyricBridge.resolvedTargetLanguage().toUpperCase(),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: enabled ? Colors.lightGreenAccent : fg,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _lyricBridgeRomanizeButton({required bool compact}) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        lyricBridge.isConfiguredNotifier,
+        lyricBridge.romanizationEnabledNotifier,
+        lyricsPageForegroundColor.valueNotifier,
+      ]),
+      builder: (context, _) {
+        if (!lyricBridge.isConfigured) return const SizedBox.shrink();
+        final enabled = lyricBridge.romanizationEnabledNotifier.value;
+        final fg = lyricsPageForegroundColor.value;
+
+        void onTap() {
+          tryVibrate();
+          lyricBridge.toggleRomanization();
+        }
+
+        if (compact) {
+          return IconButton(
+            tooltip: 'Romanization',
+            onPressed: onTap,
+            icon: Icon(
+              Icons.abc_rounded,
+              size: 24,
+              color: enabled ? Colors.amberAccent : fg.withAlpha(150),
+            ),
+          );
+        }
+
+        return GestureDetector(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: enabled
+                  ? Colors.amberAccent.withAlpha(42)
+                  : Colors.black.withAlpha(80),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: enabled
+                    ? Colors.amberAccent.withAlpha(160)
+                    : fg.withAlpha(70),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.abc_rounded,
+                  size: 20,
+                  color: enabled ? Colors.amberAccent : fg,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  'ROM',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: enabled ? Colors.amberAccent : fg,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _jamActionButton(BuildContext context, {bool pillStyle = false}) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        jamBridge,
+        lyricsPageForegroundColor.valueNotifier,
+      ]),
+      builder: (context, _) {
+        final active = jamBridge.isActive;
+        final count = jamBridge.room?.onlineCount ?? 0;
+        final fg = lyricsPageForegroundColor.value;
+
+        if (pillStyle) {
+          return GestureDetector(
+            onTap: () {
+              tryVibrate();
+              showJamSessionPanel(context);
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: active
+                    ? Colors.greenAccent.withAlpha(45)
+                    : Colors.black.withAlpha(80),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: active
+                      ? Colors.greenAccent.withAlpha(180)
+                      : fg.withAlpha(70),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.group_rounded,
+                    size: 18,
+                    color: active ? Colors.greenAccent : fg,
+                  ),
+                  if (active) ...[
+                    const SizedBox(width: 5),
+                    Text(
+                      '$count',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.greenAccent,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }
+
+        return IconButton(
+          tooltip: active ? 'Jam active ($count online)' : 'Start / Join Jam',
+          onPressed: () {
+            tryVibrate();
+            showJamSessionPanel(context);
+          },
+          icon: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Icon(
+                Icons.group_rounded,
+                size: 24,
+                color: active ? Colors.greenAccent : fg,
+              ),
+              if (active)
+                Positioned(
+                  right: -6,
+                  top: -4,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.greenAccent,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '$count',
+                      style: const TextStyle(
+                        color: Colors.black,
+                        fontSize: 9,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

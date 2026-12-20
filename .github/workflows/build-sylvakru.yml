@@ -1,0 +1,87 @@
+name: Build Sylvakru (Android APK + Windows)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      build_windows:
+        description: "Also compile Windows desktop release (.zip)"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "17"
+
+      - name: Set up Flutter 3.50.1
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.1"
+          channel: stable
+          cache: true
+
+      - name: Fetch dependencies & generate l10n
+        run: |
+          flutter pub get
+          flutter gen-l10n
+
+      - name: Analyze bridge modules & run unit tests
+        run: |
+          flutter analyze --no-fatal-infos lib/base/services/lyric_bridge_service.dart lib/base/services/jam_bridge_models.dart lib/base/services/jam_bridge_service.dart lib/base/widgets/lyric_bridge_settings_dialog.dart lib/base/widgets/jam_bridge_settings_dialog.dart lib/base/widgets/jam_session_sheet.dart test/bridges_test.dart
+          flutter test test/bridges_test.dart
+
+      - name: Build Android Release APK
+        run: flutter build apk --release
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sylvakru-Android-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
+
+  build-windows:
+    name: Build Windows Desktop
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_windows == true }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.1
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.1"
+          channel: stable
+          cache: true
+
+      - name: Fetch dependencies & generate l10n
+        run: |
+          flutter pub get
+          flutter gen-l10n
+
+      - name: Build Windows Release
+        run: flutter build windows --release
+
+      - name: Package Windows Release ZIP
+        shell: pwsh
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Sylvakru-Windows.zip -Force
+
+      - name: Upload Windows ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sylvakru-Windows-Desktop
+          path: Sylvakru-Windows.zip
+          retention-days: 14

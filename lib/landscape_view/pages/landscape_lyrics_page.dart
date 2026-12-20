@@ -15,6 +15,9 @@ import 'package:sylvakru/landscape_view/speaker.dart';
 import 'package:sylvakru/landscape_view/title_bar.dart';
 import 'package:sylvakru/landscape_view/volume_bar.dart';
 import 'package:sylvakru/base/widgets/lyric_list_view.dart';
+import 'package:sylvakru/base/services/lyric_bridge_service.dart';
+import 'package:sylvakru/base/services/jam_bridge_service.dart';
+import 'package:sylvakru/base/widgets/jam_session_sheet.dart';
 import 'package:sylvakru/base/widgets/seekbar.dart';
 import 'package:sylvakru/base/my_audio_metadata.dart';
 import 'package:sylvakru/base/utils/metadata_utils.dart';
@@ -177,12 +180,25 @@ class _LandscapeLyricsPageState extends State<LandscapeLyricsPage> {
                               ).copyWith(scrollbars: false),
                               child: currentSong == null
                                   ? SizedBox()
-                                  : LyricsListView(
-                                      key: ValueKey(currentSong),
-                                      expanded: pageHight < 600 ? false : true,
-                                      lines: currentSong.parsedLyrics!.lines,
-                                      isKaraoke:
-                                          currentSong.parsedLyrics!.isKaraoke,
+                                  : ValueListenableBuilder<int>(
+                                      valueListenable:
+                                          lyricBridge.lyricsRevisionNotifier,
+                                      builder: (context, rev, _) {
+                                        final parsed = currentSong.parsedLyrics;
+                                        if (parsed == null) {
+                                          return SizedBox();
+                                        }
+                                        return LyricsListView(
+                                          key: ValueKey(
+                                            '${currentSong.id}:$rev',
+                                          ),
+                                          expanded: pageHight < 600
+                                              ? false
+                                              : true,
+                                          lines: parsed.lines,
+                                          isKaraoke: parsed.isKaraoke,
+                                        );
+                                      },
                                     ),
                             ),
                           ),
@@ -210,6 +226,95 @@ class _LandscapeLyricsPageState extends State<LandscapeLyricsPage> {
                   valueListenable: immersiveModeNotifier,
                   builder: (context, value, child) {
                     List<Widget> children = [
+                      ListenableBuilder(
+                        listenable: Listenable.merge([
+                          lyricBridge.isConfiguredNotifier,
+                          lyricBridge.translationEnabledNotifier,
+                          lyricBridge.isTranslatingNotifier,
+                        ]),
+                        builder: (context, _) {
+                          if (!lyricBridge.isConfigured) {
+                            return const SizedBox.shrink();
+                          }
+                          final enabled =
+                              lyricBridge.translationEnabledNotifier.value;
+                          final loading = lyricBridge.isTranslatingNotifier.value;
+                          return GestureDetector(
+                            onLongPress: () {
+                              if (currentSong == null) return;
+                              showCenterMessage('Retranslating lyrics...');
+                              lyricBridge.enrichLyricsForSong(
+                                currentSong,
+                                forceRefresh: true,
+                              );
+                            },
+                            child: IconButton(
+                              tooltip: 'Translate (hold to retranslate)',
+                              color: enabled
+                                  ? Colors.lightGreenAccent
+                                  : lyricsPageForegroundColor.value,
+                              onPressed: () {
+                                lyricBridge.toggleTranslation();
+                                if (lyricBridge
+                                        .translationEnabledNotifier.value &&
+                                    currentSong != null) {
+                                  lyricBridge.enrichLyricsForSong(currentSong);
+                                }
+                              },
+                              icon: loading
+                                  ? SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: lyricsPageForegroundColor.value,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.translate_rounded,
+                                      size: 20,
+                                    ),
+                            ),
+                          );
+                        },
+                      ),
+                      ListenableBuilder(
+                        listenable: Listenable.merge([
+                          lyricBridge.isConfiguredNotifier,
+                          lyricBridge.romanizationEnabledNotifier,
+                        ]),
+                        builder: (context, _) {
+                          if (!lyricBridge.isConfigured) {
+                            return const SizedBox.shrink();
+                          }
+                          final enabled =
+                              lyricBridge.romanizationEnabledNotifier.value;
+                          return IconButton(
+                            tooltip: 'Romanization',
+                            color: enabled
+                                ? Colors.amberAccent
+                                : lyricsPageForegroundColor.value,
+                            onPressed: () => lyricBridge.toggleRomanization(),
+                            icon: const Icon(Icons.abc_rounded, size: 22),
+                          );
+                        },
+                      ),
+                      ListenableBuilder(
+                        listenable: jamBridge,
+                        builder: (context, _) {
+                          final active = jamBridge.isActive;
+                          return IconButton(
+                            tooltip: active
+                                ? 'Jam (${jamBridge.room?.onlineCount ?? 0} online)'
+                                : 'Jam Session',
+                            color: active
+                                ? Colors.greenAccent
+                                : lyricsPageForegroundColor.value,
+                            onPressed: () => showJamSessionPanel(context),
+                            icon: const Icon(Icons.group_rounded, size: 20),
+                          );
+                        },
+                      ),
                       IconButton(
                         color: lyricsPageForegroundColor.value,
                         onPressed: () {

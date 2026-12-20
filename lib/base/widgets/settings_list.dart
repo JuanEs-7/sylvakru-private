@@ -34,6 +34,10 @@ import 'package:sylvakru/portrait_view/sleep_timer.dart';
 import 'package:sylvakru/l10n/generated/app_localizations.dart';
 import 'package:sylvakru/base/widgets/my_switch.dart';
 import 'package:sylvakru/base/widgets/lyric_list_view.dart';
+import 'package:sylvakru/base/services/lyric_bridge_service.dart';
+import 'package:sylvakru/base/services/jam_bridge_service.dart';
+import 'package:sylvakru/base/widgets/lyric_bridge_settings_dialog.dart';
+import 'package:sylvakru/base/widgets/jam_bridge_settings_dialog.dart';
 import 'package:smooth_corner/smooth_corner.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -78,10 +82,10 @@ class _SettingsListState extends State<SettingsList> {
                   subtitle: Text(
                     l10n.settingCount(
                       (Platform.isAndroid
-                              ? 17
+                              ? 19
                               : Platform.isIOS
-                              ? 16
-                              : 15) +
+                              ? 18
+                              : 17) +
                           (isNotStreamSource ? 1 : 0),
                     ),
                     style: TextStyle(fontSize: 12),
@@ -116,6 +120,14 @@ class _SettingsListState extends State<SettingsList> {
 
         sliverBox(
           paddingIfNeed(isLandscape, manageServersListTile(context, l10n)),
+        ),
+
+        sliverBox(
+          paddingIfNeed(isLandscape, lyricBridgeListTile(context)),
+        ),
+
+        sliverBox(
+          paddingIfNeed(isLandscape, jamBridgeListTile(context)),
         ),
 
         if (isNotStreamSource)
@@ -225,6 +237,84 @@ class _SettingsListState extends State<SettingsList> {
         borderRadius: BorderRadius.circular(10),
         child: Material(color: Colors.transparent, child: child),
       ),
+    );
+  }
+
+  Widget lyricBridgeListTile(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        lyricBridge.isConfiguredNotifier,
+        lyricBridge.translationEnabledNotifier,
+        lyricBridge.romanizationEnabledNotifier,
+        lyricBridge.lyricsRevisionNotifier,
+      ]),
+      builder: (context, _) {
+        final configured = lyricBridge.isConfigured;
+        return ListTile(
+          leading: Icon(Icons.translate_rounded, size: iconSize),
+          title: const Text('LyricBridge'),
+          subtitle: Text(
+            configured
+                ? 'Connected · ${lyricBridge.resolvedTargetLanguage().toUpperCase()}'
+                : 'AI lyric translation & romanization',
+            style: const TextStyle(fontSize: 12),
+          ),
+          trailing: configured
+              ? const Icon(
+                  Icons.check_circle_rounded,
+                  color: Colors.greenAccent,
+                  size: 18,
+                )
+              : null,
+          onTap: () async {
+            await showAnimationDialog(
+              context: context,
+              child: const LyricBridgeSettingsDialog(),
+            );
+            if (mounted) setState(() {});
+          },
+        );
+      },
+    );
+  }
+
+  Widget jamBridgeListTile(BuildContext context) {
+    return ListenableBuilder(
+      listenable: jamBridge,
+      builder: (context, _) {
+        final configured = jamBridge.isConfigured;
+        final active = jamBridge.isActive;
+        final subtitle = active
+            ? 'Live Jam · ${jamBridge.room?.code ?? ''} (${jamBridge.room?.onlineCount ?? 0} online)'
+            : configured
+                ? 'Connected · ${jamBridge.displayName.isNotEmpty ? jamBridge.displayName : jamBridge.baseUrl}'
+                : 'Synced listening sessions with friends';
+        return ListTile(
+          leading: Icon(
+            Icons.group_rounded,
+            size: iconSize,
+            color: active ? Colors.greenAccent : null,
+          ),
+          title: const Text('JamBridge'),
+          subtitle: Text(subtitle, style: const TextStyle(fontSize: 12)),
+          trailing: configured
+              ? Icon(
+                  active
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.check_circle_rounded,
+                  color: Colors.greenAccent,
+                  size: 18,
+                )
+              : null,
+          onTap: () async {
+            await showAnimationDialog(
+              context: context,
+              child: const JamBridgeSettingsDialog(),
+            );
+            if (mounted) setState(() {});
+          },
+        );
+      },
     );
   }
 

@@ -22,6 +22,7 @@ import 'package:sylvakru/base/services/color_manager.dart';
 import 'package:sylvakru/base/app.dart';
 import 'package:sylvakru/base/services/logger.dart';
 import 'package:sylvakru/base/services/lyric.dart';
+import 'package:sylvakru/base/services/jam_bridge_service.dart';
 import 'package:sylvakru/base/utils/dynamic_lyrics_page_route.dart';
 import 'package:sylvakru/base/utils/path.dart';
 import 'package:sylvakru/base/widgets/equalizer.dart';
@@ -179,6 +180,10 @@ class MyAudioHandler extends BaseAudioHandler {
 
         if (needPause) {
           await pause();
+        }
+
+        if (jamBridge.interceptLocalTrackCompleted()) {
+          return;
         }
 
         if (playModeNotifier.value == 2) {
@@ -477,6 +482,9 @@ class MyAudioHandler extends BaseAudioHandler {
   }
 
   bool insert2Next(MyAudioMetadata song) {
+    if (jamBridge.interceptLocalAddSong(song, playNext: true)) {
+      return true;
+    }
     final result = PlayQueueLogic.insert2Next(playQueue, currentIndex, song);
     if (result == null) {
       return false;
@@ -491,6 +499,9 @@ class MyAudioHandler extends BaseAudioHandler {
   }
 
   bool add2Last(MyAudioMetadata song) {
+    if (jamBridge.interceptLocalAddSong(song, playNext: false)) {
+      return true;
+    }
     final result = PlayQueueLogic.add2Last(playQueue, currentIndex, song);
     if (result == null) {
       return false;
@@ -505,6 +516,10 @@ class MyAudioHandler extends BaseAudioHandler {
   }
 
   void singlePlay(MyAudioMetadata song) async {
+    if (jamBridge.isActive && !jamBridge.isApplyingRemoteState) {
+      jamBridge.interceptLocalSetPlayQueue([song], targetIndex: 0);
+      return;
+    }
     if (insert2Next(song)) {
       await skipToNext();
     }
@@ -516,6 +531,9 @@ class MyAudioHandler extends BaseAudioHandler {
     int playMode, {
     int? targetIndex,
   }) async {
+    if (jamBridge.interceptLocalSetPlayQueue(source, targetIndex: targetIndex)) {
+      return;
+    }
     if (targetIndex != null) {
       currentIndex = targetIndex;
     } else {
@@ -593,6 +611,9 @@ class MyAudioHandler extends BaseAudioHandler {
   }
 
   void delete(int index) {
+    if (jamBridge.interceptLocalDeleteIndex(index)) {
+      return;
+    }
     MyAudioMetadata tmp = playQueue[index];
     if (_playQueueTmp.isNotEmpty) {
       _playQueueTmp.remove(tmp);
@@ -870,8 +891,36 @@ class MyAudioHandler extends BaseAudioHandler {
     );
   }
 
+  /// Applies an authoritative JamBridge track + queue snapshot directly on `media_kit`
+  /// using atomic seek-on-open (`Media(..., start: startPosition)`) so synced audio starts cleanly.
+  Future<void> applyJamTrackLoad({
+    required List<MyAudioMetadata> queue,
+    required int index,
+    required Duration startPosition,
+    required bool shouldPlay,
+  }) async {
+    if (queue.isEmpty || index < 0 || index >= queue.length) {
+      await pause();
+      return;
+    }
+    playQueue = List.from(queue);
+    currentIndex = index;
+    await updateIsPlaying(shouldPlay);
+    await load(start: startPosition);
+    if (shouldPlay) {
+      _positionTimer ??= Timer.periodic(Duration(seconds: 1), (_) {
+        _positionState.writeAsString(getPosition().inMilliseconds.toString());
+      });
+    } else {
+      _positionTimer?.cancel();
+      _positionTimer = null;
+    }
+    updatePlaybackState(postion: startPosition);
+  }
+
   @override
   Future<void> play() async {
+    if (jamBridge.interceptLocalPlay()) return;
     if (playQueue.isEmpty) return;
     _player.play();
 
@@ -885,6 +934,7 @@ class MyAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> pause() async {
+    if (jamBridge.interceptLocalPause()) return;
     _player.pause();
     await updateIsPlaying(false);
     updatePlaybackState();
@@ -907,6 +957,7 @@ class MyAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> seek(Duration position) async {
+    if (jamBridge.interceptLocalSeek(position)) return;
     updatePlaybackState(postion: position);
     await _player.seek(position);
     // ensure position is updated
@@ -917,6 +968,7 @@ class MyAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> skipToNext() async {
+    if (jamBridge.interceptLocalSkipToNext()) return;
     if (playQueue.isEmpty) return;
 
     currentIndex = (currentIndex + 1) % playQueue.length;
@@ -925,6 +977,7 @@ class MyAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> skipToPrevious() async {
+    if (jamBridge.interceptLocalSkipToPrevious()) return;
     if (playQueue.isEmpty) return;
 
     currentIndex = (currentIndex + playQueue.length - 1) % playQueue.length;

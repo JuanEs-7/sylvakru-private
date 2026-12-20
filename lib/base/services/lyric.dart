@@ -7,6 +7,7 @@ import 'package:sylvakru/base/my_audio_metadata.dart';
 import 'package:sylvakru/base/services/stream_client.dart';
 import 'package:sylvakru/base/services/webdav_client.dart';
 import 'package:sylvakru/base/services/logger.dart';
+import 'package:sylvakru/base/services/lyric_bridge_service.dart';
 import 'package:sylvakru/base/utils/common_utils.dart';
 
 class LyricToken {
@@ -46,6 +47,9 @@ class LyricLine {
 
   List<String> translates = [];
 
+  /// Optional phonetic romanization layer populated by LyricBridge.
+  String? romanized;
+
   /// Raw `ttm:agent` id(s) (space separated) this line is sung by, when the
   /// TTML declares them; used to derive [align].
   String? agent;
@@ -66,6 +70,7 @@ class LyricLine {
       'text': text,
       'tokens': tokens.map((t) => t.toMap()).toList(),
       'translates': translates,
+      'romanized': romanized,
       'agent': agent,
       'end': end?.inMilliseconds,
       'isBackground': isBackground,
@@ -81,6 +86,7 @@ class LyricLine {
       (map['tokens'] as List).map((e) => LyricToken.fromMap(e as Map)).toList(),
     );
     lyricLine.translates = List<String>.from(map['translates']);
+    lyricLine.romanized = map['romanized'] as String?;
     lyricLine.agent = map['agent'] as String?;
     lyricLine.end = map['end'] != null
         ? Duration(milliseconds: map['end'] as int)
@@ -282,6 +288,10 @@ Future<void> setParsedLyrics(MyAudioMetadata song) async {
   }
 
   song.parsedLyrics = result;
+  if (lyricBridge.isConfigured) {
+    // Non-blocking background enrichment so audio starts instantly with 0ms delay.
+    lyricBridge.enrichLyricsForSong(song);
+  }
 }
 
 /// Reads the lyric sidecar for a local/WebDAV song, trying `.lrc`, `.ttml`
@@ -545,6 +555,9 @@ void _assignVoiceAligns(
 /// still cuts the window at the line's own end, so simultaneous windows
 /// are untouched. The final line holds until [songDuration], and a
 /// malformed end before the line's start falls back the same way.
+void finalizeParsedLyricEnds(ParsedLyrics result, Duration? songDuration) =>
+    _finalizeLineEnds(result, songDuration);
+
 void _finalizeLineEnds(ParsedLyrics result, Duration? songDuration) {
   for (var i = 0; i < result.lines.length; i++) {
     final line = result.lines[i];

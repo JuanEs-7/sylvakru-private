@@ -7,6 +7,8 @@ import 'package:sylvakru/base/services/color_manager.dart';
 import 'package:sylvakru/base/app.dart';
 import 'package:sylvakru/base/asset_images.dart';
 import 'package:sylvakru/base/services/interaction.dart';
+import 'package:sylvakru/base/services/jam_bridge_service.dart';
+import 'package:sylvakru/base/widgets/jam_session_sheet.dart';
 import 'package:sylvakru/base/utils/media_query.dart';
 import 'package:sylvakru/base/widgets/cover_art_widget.dart';
 import 'package:sylvakru/base/widgets/my_divider.dart';
@@ -184,6 +186,48 @@ class Sidebar extends StatelessWidget {
                       ),
                     ),
                     SliverToBoxAdapter(child: SizedBox(height: 5)),
+
+                    SliverToBoxAdapter(
+                      child: ListenableBuilder(
+                        listenable: jamBridge,
+                        builder: (context, _) {
+                          final active = jamBridge.isActive;
+                          final count = jamBridge.room?.onlineCount ?? 0;
+                          return sidebarItem(
+                            label: 'jam_bridge',
+                            leading: Icon(
+                              Icons.group_rounded,
+                              size: 26,
+                              color: active ? Colors.greenAccent : null,
+                            ),
+                            content: active ? 'Jam · ${jamBridge.room?.code ?? ''}' : 'Jam',
+                            trailing: active
+                                ? Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.greenAccent.withAlpha(40),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Text(
+                                      '$count',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.greenAccent,
+                                      ),
+                                    ),
+                                  )
+                                : null,
+                            onTap: () {
+                              showJamSessionPanel(context);
+                            },
+                          );
+                        },
+                      ),
+                    ),
 
                     SliverToBoxAdapter(
                       child: sidebarItem(

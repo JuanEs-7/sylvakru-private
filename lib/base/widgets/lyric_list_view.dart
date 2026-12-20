@@ -8,6 +8,7 @@ import 'package:sylvakru/base/audio_handler.dart';
 import 'package:sylvakru/base/services/color_manager.dart';
 import 'package:sylvakru/base/app.dart';
 import 'package:sylvakru/base/services/lyric.dart';
+import 'package:sylvakru/base/services/lyric_bridge_service.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:smooth_corner/smooth_corner.dart';
 
@@ -574,16 +575,63 @@ class LyricLineWidget extends StatelessWidget {
                               : textColor.withAlpha(128),
                         ),
                       ),
-                    for (final translate in line.translates)
-                      Text(
-                        translate,
-                        textAlign: textAlign,
-                        style: TextStyle(
-                          fontSize: fontSize - (expanded ? 8 : 4),
-                          fontWeight: lyricsFontWeightNotifier.value,
-                          color: textColor.withAlpha(128),
-                        ),
-                      ),
+                    ListenableBuilder(
+                      listenable: Listenable.merge([
+                        lyricBridge.translationEnabledNotifier,
+                        lyricBridge.romanizationEnabledNotifier,
+                        lyricBridge.lyricsRevisionNotifier,
+                      ]),
+                      builder: (context, _) {
+                        final showRom =
+                            lyricBridge.romanizationEnabledNotifier.value &&
+                            line.romanized != null &&
+                            line.romanized!.isNotEmpty;
+                        final showTrans =
+                            lyricBridge.translationEnabledNotifier.value &&
+                            line.translates.isNotEmpty;
+                        if (!showRom && !showTrans) {
+                          return const SizedBox.shrink();
+                        }
+                        return Column(
+                          crossAxisAlignment: crossAlign,
+                          children: [
+                            if (showRom)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 3),
+                                child: Text(
+                                  line.romanized!,
+                                  textAlign: textAlign,
+                                  style: TextStyle(
+                                    fontSize: fontSize - (expanded ? 9 : 5),
+                                    fontStyle: FontStyle.italic,
+                                    fontWeight: FontWeight.w500,
+                                    color: isCurrent
+                                        ? textColor.withAlpha(205)
+                                        : textColor.withAlpha(110),
+                                  ),
+                                ),
+                              ),
+                            if (showTrans)
+                              for (final translate in line.translates)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 3),
+                                  child: Text(
+                                    translate,
+                                    textAlign: textAlign,
+                                    style: TextStyle(
+                                      fontSize: fontSize - (expanded ? 8 : 4),
+                                      fontWeight:
+                                          lyricsFontWeightNotifier.value,
+                                      color: isCurrent
+                                          ? textColor.withAlpha(215)
+                                          : textColor.withAlpha(128),
+                                    ),
+                                  ),
+                                ),
+                          ],
+                        );
+                      },
+                    ),
                   ],
                 ),
               );

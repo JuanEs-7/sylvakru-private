@@ -12,6 +12,8 @@ import 'package:sylvakru/landscape_view/volume_bar.dart';
 import 'package:sylvakru/base/widgets/seekbar.dart';
 import 'package:sylvakru/layer/lyrics_page_layer.dart';
 import 'package:sylvakru/base/utils/metadata_utils.dart';
+import 'package:sylvakru/base/services/jam_bridge_service.dart';
+import 'package:sylvakru/base/widgets/jam_session_sheet.dart';
 import 'package:smooth_corner/smooth_corner.dart';
 
 class BottomControl extends StatelessWidget {
@@ -155,6 +157,52 @@ class BottomControl extends StatelessWidget {
     return Row(
       children: [
         Spacer(),
+        ListenableBuilder(
+          listenable: Listenable.merge([jamBridge, iconColor.valueNotifier]),
+          builder: (context, _) {
+            final active = jamBridge.isActive;
+            final count = jamBridge.room?.onlineCount ?? 0;
+            return IconButton(
+              tooltip: active
+                  ? 'Jam active ($count online)'
+                  : 'Start / Join Jam',
+              onPressed: () => showJamSessionPanel(context),
+              icon: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(
+                    Icons.group_rounded,
+                    size: 24,
+                    color: active ? Colors.greenAccent : iconColor.value,
+                  ),
+                  if (active)
+                    Positioned(
+                      right: -6,
+                      top: -4,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.greenAccent,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '$count',
+                          style: const TextStyle(
+                            color: Colors.black,
+                            fontSize: 9,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
         IconButton(
           onPressed: () {
             showCenterMessage('Desktop lyrics has been removed');

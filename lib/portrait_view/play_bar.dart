@@ -4,6 +4,8 @@ import 'package:sylvakru/base/audio_handler.dart';
 import 'package:sylvakru/base/services/color_manager.dart';
 import 'package:sylvakru/base/asset_images.dart';
 import 'package:sylvakru/base/services/interaction.dart';
+import 'package:sylvakru/base/services/jam_bridge_service.dart';
+import 'package:sylvakru/base/widgets/jam_session_sheet.dart';
 import 'package:sylvakru/base/widgets/cover_art_widget.dart';
 import 'package:sylvakru/base/widgets/play_queue_sheet.dart';
 import 'package:sylvakru/base/utils/dynamic_lyrics_page_route.dart';
@@ -98,6 +100,27 @@ class PlayBar extends StatelessWidget {
                     onPressed: () {
                       tryVibrate();
                       audioHandler.togglePlay();
+                    },
+                  ),
+                ),
+                SizedBox(
+                  width: 38,
+                  child: ListenableBuilder(
+                    listenable: jamBridge,
+                    builder: (context, _) {
+                      final active = jamBridge.isActive;
+                      return IconButton(
+                        padding: EdgeInsets.zero,
+                        icon: Icon(
+                          Icons.group_rounded,
+                          size: 22,
+                          color: active ? Colors.greenAccent : null,
+                        ),
+                        onPressed: () {
+                          tryVibrate();
+                          showJamSessionPanel(context);
+                        },
+                      );
                     },
                   ),
                 ),
