@@ -946,7 +946,7 @@ class _PortraitLyricsPageState extends State<PortraitLyricsPage> {
           if (currentSong == null) return;
           tryVibrate();
           showCenterMessage('Retranslating lyrics...');
-          lyricBridge.enrichLyricsForSong(currentSong, forceRefresh: true);
+          lyricBridge.enrichLyricsForSong(currentSong, force: true);
         }
 
         if (compact) {

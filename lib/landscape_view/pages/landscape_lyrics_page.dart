@@ -245,7 +245,7 @@ class _LandscapeLyricsPageState extends State<LandscapeLyricsPage> {
                               showCenterMessage('Retranslating lyrics...');
                               lyricBridge.enrichLyricsForSong(
                                 currentSong,
-                                forceRefresh: true,
+                                force: true,
                               );
                             },
                             child: IconButton(
