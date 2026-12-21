@@ -892,13 +892,13 @@ class MyAudioHandler extends BaseAudioHandler {
   }
 
   /// Fast, non-blocking Jam track loader:
-  /// Opens the audio stream PAUSED at [startPosition] immediately before fetching lyrics/colors,
-  /// supports JamBridge proxy stream URL + headers for tracks absent from the user's Navidrome,
-  /// and resolves once mpv finishes initial buffering (max 8s) so scheduled start fires on time.
+  /// Opens the audio stream directly at [startPosition] with [shouldPlay] BEFORE fetching lyrics/colors
+  /// (avoiding `play: false` + premature seek deadlocks in mpv), and supports JamBridge proxy stream URLs.
   Future<void> applyJamTrackLoad({
     required List<MyAudioMetadata> queue,
     required int index,
     required Duration startPosition,
+    required bool shouldPlay,
     String? overrideResource,
     Map<String, String>? overrideHeaders,
   }) async {
@@ -946,57 +946,36 @@ class MyAudioHandler extends BaseAudioHandler {
             default:
               break;
           }
-          resource ??= currentSong.path!;
+          resource ??= currentSong.path;
         }
+      }
+
+      if (resource == null || resource.isEmpty) {
+        logger.output('[JamBridge load ${currentSong.title}] empty stream resource');
+        await updateIsPlaying(false);
+        return;
       }
 
       await _player.setRate(1.0);
       await _player.open(
-        Media(resource, httpHeaders: headers, start: startPosition),
-        play: false,
+        Media(
+          resource,
+          httpHeaders: headers,
+          start: startPosition > Duration.zero ? startPosition : null,
+        ),
+        play: shouldPlay,
       );
-      await updateIsPlaying(false);
-      _positionTimer?.cancel();
-      _positionTimer = null;
-      updatePlaybackState(postion: startPosition);
-
-      final ready = Completer<void>();
-      bool sawBuffering = _player.state.buffering;
-      Timer? settleTimer;
-      Timer? maxTimer;
-
-      void finish() {
-        if (!ready.isCompleted) ready.complete();
-      }
-
-      final bufSub = _player.stream.buffering.listen((b) {
-        if (b) {
-          sawBuffering = true;
-          settleTimer?.cancel();
-        } else if (sawBuffering) {
-          finish();
-        }
-      });
-      final durSub = _player.stream.duration.listen((d) {
-        if (d > Duration.zero && !_player.state.buffering) {
-          finish();
-        }
-      });
-
-      if (_player.state.duration > Duration.zero && !_player.state.buffering) {
-        finish();
-      } else {
-        settleTimer = Timer(const Duration(milliseconds: 350), () {
-          if (!_player.state.buffering) finish();
+      await updateIsPlaying(shouldPlay);
+      if (shouldPlay) {
+        _playLastSyncTime = DateTime.now();
+        _positionTimer ??= Timer.periodic(Duration(seconds: 1), (_) {
+          _positionState.writeAsString(getPosition().inMilliseconds.toString());
         });
+      } else {
+        _positionTimer?.cancel();
+        _positionTimer = null;
       }
-      maxTimer = Timer(const Duration(seconds: 8), finish);
-
-      await ready.future;
-      settleTimer?.cancel();
-      maxTimer.cancel();
-      await bufSub.cancel();
-      await durSub.cancel();
+      updatePlaybackState(postion: startPosition);
     } catch (error) {
       logger.output("[JamBridge load ${currentSong.title}] $error");
     } finally {

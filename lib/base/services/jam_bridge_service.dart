@@ -644,10 +644,10 @@ class JamBridgeSessionManager extends ChangeNotifier {
 
   // MARK: - Authoritative Local AudioHandler Interceptors
 
-  /// Authoritative JamBridge model: local play/pause/seek/skip ONLY emit the WS command
-  /// and wait for the server's scheduled `room_state` anchor so every device fires in sync.
+  /// Authoritative JamBridge model: only intercepts while active AND WebSocket is live
+  /// (never locks out local playback if disconnected or after leaving Jam).
   bool interceptLocalPlay() {
-    if (!isActive || isApplyingRemoteState) return false;
+    if (!isActive || !_isConnected || isApplyingRemoteState) return false;
     if (!canControlPlayback) {
       _showPlaybackDenied();
       return true;
@@ -657,7 +657,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
   }
 
   bool interceptLocalPause() {
-    if (!isActive || isApplyingRemoteState) return false;
+    if (!isActive || !_isConnected || isApplyingRemoteState) return false;
     if (!canControlPlayback) {
       _showPlaybackDenied();
       return true;
@@ -667,7 +667,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
   }
 
   bool interceptLocalSeek(Duration position) {
-    if (!isActive || isApplyingRemoteState) return false;
+    if (!isActive || !_isConnected || isApplyingRemoteState) return false;
     if (!canControlPlayback) {
       _showPlaybackDenied();
       return true;
@@ -680,7 +680,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
   }
 
   bool interceptLocalSkipToNext() {
-    if (!isActive || isApplyingRemoteState) return false;
+    if (!isActive || !_isConnected || isApplyingRemoteState) return false;
     if (!canControlPlayback) {
       _showPlaybackDenied();
       return true;
@@ -690,7 +690,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
   }
 
   bool interceptLocalSkipToPrevious() {
-    if (!isActive || isApplyingRemoteState) return false;
+    if (!isActive || !_isConnected || isApplyingRemoteState) return false;
     if (!canControlPlayback) {
       _showPlaybackDenied();
       return true;
@@ -700,7 +700,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
   }
 
   bool interceptLocalTrackCompleted() {
-    if (!isActive || isApplyingRemoteState) return false;
+    if (!isActive || !_isConnected || isApplyingRemoteState) return false;
     final uid = _room?.currentTrack?.uid;
     if (uid == null || uid.isEmpty) return false;
     _sendWs({'type': 'track_ended', 'uid': uid});
@@ -708,7 +708,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
   }
 
   bool interceptLocalAddSong(MyAudioMetadata song, {required bool playNext}) {
-    if (!isActive || isApplyingRemoteState) return false;
+    if (!isActive || !_isConnected || isApplyingRemoteState) return false;
     if (!canEditQueue) {
       _showQueueDenied();
       return true;
@@ -725,7 +725,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
   }
 
   bool interceptLocalDeleteIndex(int index) {
-    if (!isActive || isApplyingRemoteState) return false;
+    if (!isActive || !_isConnected || isApplyingRemoteState) return false;
     if (!canEditQueue) {
       _showQueueDenied();
       return true;
@@ -740,7 +740,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
     List<MyAudioMetadata> source, {
     int? targetIndex,
   }) {
-    if (!isActive || isApplyingRemoteState) return false;
+    if (!isActive || !_isConnected || isApplyingRemoteState) return false;
     if (source.isEmpty) return true;
     final idx = (targetIndex ?? 0).clamp(0, source.length - 1);
     final selected = source[idx];
@@ -812,7 +812,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
         (_) => _sendClockPing(),
       );
       _driftTimer = Timer.periodic(
-        const Duration(seconds: 1),
+        const Duration(seconds: 2),
         (_) => _checkDrift(),
       );
 
@@ -1089,56 +1089,51 @@ class JamBridgeSessionManager extends ChangeNotifier {
         _lastAppliedTrackUid = targetTrack.uid;
         await _resetJamRate();
 
-        final deltaBeforeLoad = anchor.scheduledDelayMs(_clockOffsetMs);
-        final openPosMs = deltaBeforeLoad > 0
-            ? anchor.anchorPositionMs
-            : (anchor.expectedPositionMs(_clockOffsetMs) + 300);
-
         final inLocalLibrary = library.id2Song.containsKey(targetTrack.songId);
         final proxyUrl = inLocalLibrary
             ? null
             : proxyStreamUrlFor(targetTrack.uid);
+        final deltaMs = anchor.scheduledDelayMs(_clockOffsetMs);
+        final openPosMs = deltaMs > 0
+            ? anchor.anchorPositionMs
+            : anchor.expectedPositionMs(_clockOffsetMs);
 
-        await audioHandler.applyJamTrackLoad(
-          queue: targetQueue,
-          index: snapshot.currentIndex,
-          startPosition: Duration(milliseconds: openPosMs < 0 ? 0 : openPosMs),
-          overrideResource: proxyUrl,
-          overrideHeaders: proxyUrl != null ? proxyHeaders : null,
-        );
-
-        if (gen != _applyGeneration) return;
-
-        final deltaAfterLoad = anchor.scheduledDelayMs(_clockOffsetMs);
-        final expectedAfterLoad = anchor.expectedPositionMs(_clockOffsetMs);
-
-        if (anchor.isPlaying) {
-          if (deltaAfterLoad > 25) {
-            final localMs = audioHandler.getPosition().inMilliseconds;
-            if ((localMs - anchor.anchorPositionMs).abs() > 120) {
-              await audioHandler.seek(
-                Duration(milliseconds: anchor.anchorPositionMs),
+        if (anchor.isPlaying && deltaMs > 350) {
+          // Absorb most of the server lead BEFORE opening mpv so mpv starts cleanly with `play: true`
+          // right as the scheduled window closes (zero `play: false` deadlock, zero extra seek).
+          final preWaitMs = (deltaMs - 300).clamp(0, 800);
+          _scheduledPlayTimer = Timer(Duration(milliseconds: preWaitMs), () async {
+            _scheduledPlayTimer = null;
+            if (gen != _applyGeneration || !isActive || !shouldPlayLocally) {
+              return;
+            }
+            isApplyingRemoteState = true;
+            try {
+              final startMs = anchor.expectedPositionMs(_clockOffsetMs);
+              await audioHandler.applyJamTrackLoad(
+                queue: targetQueue,
+                index: snapshot.currentIndex,
+                startPosition: Duration(milliseconds: startMs < 0 ? 0 : startMs),
+                shouldPlay: true,
+                overrideResource: proxyUrl,
+                overrideHeaders: proxyUrl != null ? proxyHeaders : null,
               );
+              _lastSyncAt = DateTime.now();
+            } finally {
+              if (gen == _applyGeneration) {
+                isApplyingRemoteState = false;
+              }
             }
-            if (gen != _applyGeneration) return;
-            _schedulePlayAt(gen, Duration(milliseconds: deltaAfterLoad));
-          } else {
-            final targetMs = expectedAfterLoad + _seekCompMs;
-            final localMs = audioHandler.getPosition().inMilliseconds;
-            if ((localMs - targetMs).abs() > 200) {
-              await _measuredSeek(targetMs);
-            }
-            if (gen != _applyGeneration) return;
-            await audioHandler.play();
-            _lastSyncAt = DateTime.now();
-          }
+          });
         } else {
-          final localMs = audioHandler.getPosition().inMilliseconds;
-          if ((localMs - anchor.anchorPositionMs).abs() > 150) {
-            await audioHandler.seek(
-              Duration(milliseconds: anchor.anchorPositionMs),
-            );
-          }
+          await audioHandler.applyJamTrackLoad(
+            queue: targetQueue,
+            index: snapshot.currentIndex,
+            startPosition: Duration(milliseconds: openPosMs < 0 ? 0 : openPosMs),
+            shouldPlay: anchor.isPlaying,
+            overrideResource: proxyUrl,
+            overrideHeaders: proxyUrl != null ? proxyHeaders : null,
+          );
           _lastSyncAt = DateTime.now();
         }
       } else {
@@ -1155,7 +1150,6 @@ class JamBridgeSessionManager extends ChangeNotifier {
             action == 'join';
 
         if (!isPlaybackEvent) {
-          // Pure queue/settings/suggestion/participant update: don't disturb playing audio!
           return;
         }
 
@@ -1164,21 +1158,21 @@ class JamBridgeSessionManager extends ChangeNotifier {
         final expectedMs = anchor.expectedPositionMs(_clockOffsetMs);
 
         if (anchor.isPlaying) {
-          if (delta > 25) {
-            if (isPlayingNotifier.value) {
-              await audioHandler.pause();
-            }
+          if (delta > 35 && !isPlayingNotifier.value) {
             final localMs = audioHandler.getPosition().inMilliseconds;
-            if ((localMs - anchor.anchorPositionMs).abs() > 120) {
+            if ((localMs - anchor.anchorPositionMs).abs() > 300) {
               await audioHandler.seek(
                 Duration(milliseconds: anchor.anchorPositionMs),
               );
             }
             if (gen != _applyGeneration) return;
-            _schedulePlayAt(gen, Duration(milliseconds: delta));
+            _schedulePlayAt(
+              gen,
+              Duration(milliseconds: delta.clamp(0, 600)),
+            );
           } else {
             final localMs = audioHandler.getPosition().inMilliseconds;
-            if (action == 'playback_seek' || (localMs - expectedMs).abs() > 250) {
+            if (action == 'playback_seek' || (localMs - expectedMs).abs() > 450) {
               await _measuredSeek(expectedMs + _seekCompMs);
             }
             if (gen != _applyGeneration) return;
@@ -1192,7 +1186,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
             await audioHandler.pause();
           }
           final localMs = audioHandler.getPosition().inMilliseconds;
-          if ((localMs - anchor.anchorPositionMs).abs() > 150) {
+          if ((localMs - anchor.anchorPositionMs).abs() > 350) {
             await audioHandler.seek(
               Duration(milliseconds: anchor.anchorPositionMs),
             );
@@ -1257,8 +1251,8 @@ class JamBridgeSessionManager extends ChangeNotifier {
         _scheduledPlayTimer != null) {
       return;
     }
-    // Wait at least 1.5s after last sync & past any scheduled start
-    if (DateTime.now().difference(_lastSyncAt).inMilliseconds < 1500) {
+    // Wait at least 3s after last sync & past any scheduled start
+    if (DateTime.now().difference(_lastSyncAt).inMilliseconds < 3000) {
       return;
     }
     if (r.playback.scheduledDelayMs(_clockOffsetMs) > 0) {
@@ -1273,17 +1267,18 @@ class JamBridgeSessionManager extends ChangeNotifier {
     }
 
     final localMs = audioHandler.getPosition().inMilliseconds;
+    if (localMs < 1200) return;
     final driftMs = localMs - expectedMs; // + = ahead, - = behind
     final absDrift = driftMs.abs();
 
-    if (absDrift <= 40 || (absDrift <= 60 && (_currentJamRate - 1.0).abs() < 0.001)) {
+    if (absDrift <= 80 || (absDrift <= 150 && (_currentJamRate - 1.0).abs() < 0.001)) {
       await _resetJamRate();
       return;
     }
 
-    if (absDrift <= 700) {
-      // Inaudible 4% rate nudge: slow down if ahead, speed up if behind
-      final targetRate = driftMs > 0 ? 0.96 : 1.04;
+    if (absDrift <= 850) {
+      // Gentle inaudible 3% rate nudge: slow down if ahead, speed up if behind
+      final targetRate = driftMs > 0 ? 0.97 : 1.03;
       if ((_currentJamRate - targetRate).abs() > 0.001) {
         _currentJamRate = targetRate;
         await audioHandler.setJamRate(targetRate);
@@ -1291,7 +1286,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
       return;
     }
 
-    // Large drift (>700ms): reset rate and seek cleanly with latency compensation
+    // Large drift (>850ms): reset rate and seek cleanly with latency compensation
     isApplyingRemoteState = true;
     try {
       await _resetJamRate();
@@ -1350,6 +1345,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
     _lastAppliedStateVersion = 0;
     _lastAppliedTrackUid = null;
     _applyGeneration++;
+    isApplyingRemoteState = false;
     unawaited(_resetJamRate());
     notifyListeners();
   }
