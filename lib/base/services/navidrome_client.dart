@@ -419,7 +419,6 @@ String _formatLrcTime(int milliseconds) {
 /// TTML sidecars) keep their word timing as angle-bracket word timestamps.
 /// `kind=translation` entries are emitted as same-timestamp lines so they
 /// show up as translations.
-@visibleForTesting
 String structuredLyricsToLrc(List structured) {
   final entries = structured.whereType<Map>().toList();
   if (entries.isEmpty) {
