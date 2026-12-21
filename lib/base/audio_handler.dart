@@ -151,8 +151,9 @@ class MyAudioHandler extends BaseAudioHandler {
   bool _stallGraceArming = false;
 
   MyAudioHandler() {
-    // avoid reading .lrc files
+    // avoid reading .lrc files & tune initial network cache wait to 0.5s for fast Jam track starts
     (_player.platform as NativePlayer).setProperty('sub-auto', 'no');
+    (_player.platform as NativePlayer).setProperty('cache-pause-wait', '0.5');
 
     if (Platform.isIOS) {
       (_player.platform as NativePlayer).setProperty('audio-exclusive', 'yes');
@@ -160,6 +161,9 @@ class MyAudioHandler extends BaseAudioHandler {
 
     _player.stream.error.listen((onData) {
       logger.output("player error:$onData");
+      if (jamBridge.isActive && jamBridge.shouldPlayLocally) {
+        jamBridge.notifyStreamFailure();
+      }
     });
 
     _player.stream.completed.listen((completed) async {
@@ -168,10 +172,13 @@ class MyAudioHandler extends BaseAudioHandler {
         final duration = _player.state.duration;
 
         // Guard against failed/aborted HTTP streams (e.g. 502/404 where duration == 0)
-        // and never broadcast a room-wide pause when a local stream errors out.
+        // and auto-retry if a Jam guest stream dropped mid-load without pausing the room.
         if (duration.inMilliseconds < 1500 ||
             (duration - position).inSeconds > 2) {
           await pauseLocalOnly();
+          if (jamBridge.isActive && jamBridge.shouldPlayLocally) {
+            jamBridge.notifyStreamFailure();
+          }
           return;
         }
 
@@ -919,8 +926,21 @@ class MyAudioHandler extends BaseAudioHandler {
     _lastWidgetLyricsActive = '-1';
     updateServiceMediaItem(currentSong);
 
-    // Fetch lyrics & cover art colors in background so audio stream starts immediately
-    unawaited(_setLyricsAndUpdateColors(currentSong).catchError((_) {}));
+    // Fetch lyrics & cover art colors in background so audio stream starts immediately,
+    // then refresh lyrics view, cover art widgets, background blur, and lock-screen notification!
+    unawaited(
+      _setLyricsAndUpdateColors(currentSong)
+          .then((_) {
+            currentSong.picture.changeNotifier.value++;
+            currentSong.updateNotifier.value++;
+            updateLyricsNotifier.value++;
+            if (currentSongNotifier.value?.id == currentSong.id) {
+              updateServiceMediaItem(currentSong);
+              layersManager.updateBackground();
+            }
+          })
+          .catchError((_) {}),
+    );
 
     try {
       String? resource = overrideResource;

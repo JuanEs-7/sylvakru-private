@@ -12,6 +12,7 @@ import 'package:sylvakru/base/my_audio_metadata.dart';
 import 'package:sylvakru/base/services/interaction.dart';
 import 'package:sylvakru/base/services/jam_bridge_models.dart';
 import 'package:sylvakru/base/services/logger.dart';
+import 'package:sylvakru/base/services/navidrome_client.dart';
 
 final jamBridge = JamBridgeSessionManager();
 
@@ -68,11 +69,41 @@ class JamBridgeSessionManager extends ChangeNotifier {
   Timer? _heartbeatTimer;
   Timer? _driftTimer;
   Timer? _postOpenSyncTimer;
+  Timer? _streamRetryTimer;
   Timer? _reactionTimer;
   final List<Timer> _initPingTimers = [];
   final List<JamClockSample> _clockSamples = [];
+  final Map<String, String> _uidByMediaId = {};
+  String? _retryTrackUid;
+  int _retryCountForUid = 0;
+
+  void _rebuildMediaIndex() {
+    _uidByMediaId.clear();
+    final r = _room;
+    if (r == null) return;
+    void indexTrack(JamTrackDto t) {
+      if (t.uid.isEmpty) return;
+      if (t.songId.isNotEmpty) {
+        _uidByMediaId[t.songId] = t.uid;
+      }
+      if (t.coverArtId != null && t.coverArtId!.isNotEmpty) {
+        _uidByMediaId[t.coverArtId!] = t.uid;
+      }
+    }
+
+    for (final t in r.suggestions) {
+      indexTrack(t);
+    }
+    for (final t in r.history) {
+      indexTrack(t);
+    }
+    for (final t in r.queue) {
+      indexTrack(t);
+    }
+  }
 
   void _syncBadge() {
+    _rebuildMediaIndex();
     final next = (
       active: isActive,
       count: _room?.onlineCount ?? 0,
@@ -665,6 +696,92 @@ class JamBridgeSessionManager extends ChangeNotifier {
     return '$_baseUrl/v1/rooms/${creds.code}/cover/$uid?token=$tok&size=$size';
   }
 
+  String? proxyLyricsUrlFor(String uid) {
+    final creds = _credentials;
+    if (_baseUrl.isEmpty || creds == null || uid.isEmpty) return null;
+    final tok = Uri.encodeQueryComponent(creds.participantToken);
+    return '$_baseUrl/v1/rooms/${creds.code}/lyrics/$uid?token=$tok';
+  }
+
+  String? resolveUidForMediaId(String mediaId) => _uidByMediaId[mediaId];
+
+  Future<Uint8List?> fetchProxyCoverBytesForId(
+    String pictureId, {
+    int size = 600,
+  }) async {
+    if (!isActive || pictureId.isEmpty) return null;
+    final uid = _uidByMediaId[pictureId];
+    if (uid == null) return null;
+    final url = proxyCoverUrlFor(uid, size: size);
+    if (url == null) return null;
+    try {
+      final resp = await http
+          .get(Uri.parse(url), headers: proxyHeaders)
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+        return resp.bodyBytes;
+      }
+    } catch (e) {
+      logger.output('[JamBridge] proxy cover error: $e');
+    }
+    return null;
+  }
+
+  Future<String> fetchProxyLyricsLrc(String songId) async {
+    if (!isActive || songId.isEmpty) return '';
+    final uid = _uidByMediaId[songId];
+    if (uid == null) return '';
+    final url = proxyLyricsUrlFor(uid);
+    if (url == null) return '';
+    try {
+      final resp = await http
+          .get(Uri.parse(url), headers: proxyHeaders)
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode != 200) return '';
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map) return '';
+      final structured = decoded['structured_lyrics'];
+      if (structured is List && structured.isNotEmpty) {
+        final lrc = structuredLyricsToLrc(structured);
+        if (lrc.trim().isNotEmpty) return lrc;
+      }
+      final plain = decoded['lyrics_value']?.toString() ?? '';
+      return plain;
+    } catch (e) {
+      logger.output('[JamBridge] proxy lyrics error: $e');
+      return '';
+    }
+  }
+
+  /// Auto-heals transient Cloudflare Tunnel / HTTP stream drops on the guest (max 2 retries per track).
+  void notifyStreamFailure() {
+    if (!isActive || !_isConnected || !shouldPlayLocally || isApplyingRemoteState) {
+      return;
+    }
+    final r = _room;
+    final cur = r?.currentTrack;
+    if (r == null || cur == null || !r.playback.isPlaying) return;
+    if (_retryTrackUid != cur.uid) {
+      _retryTrackUid = cur.uid;
+      _retryCountForUid = 0;
+    }
+    if (_retryCountForUid >= 2) return;
+    _retryCountForUid++;
+    _streamRetryTimer?.cancel();
+    _streamRetryTimer = Timer(const Duration(milliseconds: 1200), () {
+      _streamRetryTimer = null;
+      final latest = _room;
+      if (!isActive ||
+          !_isConnected ||
+          latest == null ||
+          latest.currentTrack?.uid != cur.uid) {
+        return;
+      }
+      _lastAppliedTrackUid = null;
+      unawaited(_applyRemoteRoom(latest, action: 'retry_stream', actorId: null));
+    });
+  }
+
   Map<String, String>? get proxyHeaders =>
       _apiKey.isNotEmpty ? {'X-API-Key': _apiKey} : null;
 
@@ -1140,14 +1257,17 @@ class JamBridgeSessionManager extends ChangeNotifier {
 
       if (trackChanged) {
         _lastAppliedTrackUid = targetTrack.uid;
+        if (action != 'retry_stream') {
+          _retryTrackUid = targetTrack.uid;
+          _retryCountForUid = 0;
+        }
 
         final inLocalLibrary = library.id2Song.containsKey(targetTrack.songId);
         final proxyUrl = inLocalLibrary
             ? null
             : proxyStreamUrlFor(targetTrack.uid);
         final expectedMs = anchor.expectedPositionMs(_clockOffsetMs);
-        // Avoid sending Range seek for tiny initial offsets (<600ms) so mpv decodes immediately from byte 0
-        final startMs = expectedMs > 600 ? expectedMs : 0;
+        final startMs = expectedMs > 400 ? expectedMs : 0;
 
         await audioHandler.applyJamTrackLoad(
           queue: targetQueue,
@@ -1213,15 +1333,15 @@ class JamBridgeSessionManager extends ChangeNotifier {
     }
   }
 
-  /// Performs at most ONE single post-load catch-up seek ~1.6s after opening a new track
-  /// to compensate initial TLS/buffering time, leaving the stream 100% untouched afterwards.
+  /// Waits until `mpv` finishes initial buffering (up to ~11s on large FLACs over tunnel) and
+  /// performs ONE accurate catch-up seek to lock in sync immediately after audio starts flowing.
   void _schedulePostOpenCatchup({
     required int gen,
     required String trackUid,
     required int attempt,
   }) {
     _postOpenSyncTimer?.cancel();
-    _postOpenSyncTimer = Timer(const Duration(milliseconds: 1600), () async {
+    _postOpenSyncTimer = Timer(const Duration(milliseconds: 450), () async {
       _postOpenSyncTimer = null;
       if (gen != _applyGeneration || !isActive || !shouldPlayLocally) return;
       final r = _room;
@@ -1230,8 +1350,12 @@ class JamBridgeSessionManager extends ChangeNotifier {
           r.currentTrack?.uid != trackUid) {
         return;
       }
-      if (loadingSong || audioHandler.isBuffering) {
-        if (attempt < 2) {
+      final localMs = audioHandler.getPosition().inMilliseconds;
+      if (loadingSong ||
+          audioHandler.isBuffering ||
+          !isPlayingNotifier.value ||
+          localMs < 200) {
+        if (attempt < 24) {
           _schedulePostOpenCatchup(
             gen: gen,
             trackUid: trackUid,
@@ -1240,12 +1364,10 @@ class JamBridgeSessionManager extends ChangeNotifier {
         }
         return;
       }
-      if (!isPlayingNotifier.value) return;
       final expectedMs = r.playback.expectedPositionMs(_clockOffsetMs);
       final durMs = r.currentTrack?.durationMs ?? 0;
       if (durMs > 0 && expectedMs >= durMs - 2000) return;
-      final localMs = audioHandler.getPosition().inMilliseconds;
-      if ((localMs - expectedMs).abs() >= 650) {
+      if ((localMs - expectedMs).abs() >= 420) {
         isApplyingRemoteState = true;
         try {
           await _measuredSeek(expectedMs + _seekCompMs);
@@ -1255,6 +1377,8 @@ class JamBridgeSessionManager extends ChangeNotifier {
             isApplyingRemoteState = false;
           }
         }
+      } else {
+        _lastSyncAt = DateTime.now();
       }
     });
   }
@@ -1334,6 +1458,8 @@ class JamBridgeSessionManager extends ChangeNotifier {
     _driftTimer = null;
     _postOpenSyncTimer?.cancel();
     _postOpenSyncTimer = null;
+    _streamRetryTimer?.cancel();
+    _streamRetryTimer = null;
     _wsSub?.cancel();
     _wsSub = null;
     try {

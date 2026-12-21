@@ -155,12 +155,30 @@ class JamTrackDto {
     );
   }
 
-  /// Resolves this track in O(1) from Sylvakru's synced library or builds a playable
-  /// streaming metadata entry for Navidrome on the fly.
+  static final Map<String, MyAudioMetadata> _peerSongCache = {};
+
+  /// Resolves this track in O(1) from Sylvakru's synced library or reuses a cached
+  /// streaming metadata entry so `parsedLyrics`, translations, and `picture` persist across room updates.
   MyAudioMetadata resolveMetadata() {
     final existing = library.id2Song[songId];
     if (existing != null) return existing;
-    return MyAudioMetadata(
+    final cached = _peerSongCache[songId];
+    if (cached != null) {
+      cached.title = title;
+      cached.artist = artist;
+      cached.album = album;
+      if (durationMs > 0) {
+        cached.duration = Duration(milliseconds: durationMs);
+      }
+      if (!cached.picture.isExist && cached.picture.isLoaded) {
+        cached.picture.reset();
+      }
+      return cached;
+    }
+    if (_peerSongCache.length > 300) {
+      _peerSongCache.clear();
+    }
+    final created = MyAudioMetadata(
       AudioMetadata(
         title: title,
         artist: artist,
@@ -170,6 +188,11 @@ class JamTrackDto {
       id: songId,
       coverId: coverArtId ?? songId,
     );
+    if (!created.picture.isExist && created.picture.isLoaded) {
+      created.picture.reset();
+    }
+    _peerSongCache[songId] = created;
+    return created;
   }
 }
 

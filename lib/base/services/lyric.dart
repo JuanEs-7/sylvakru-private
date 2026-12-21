@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:charset/charset.dart';
 import 'package:xml/xml.dart';
 import 'package:sylvakru/base/app.dart';
+import 'package:sylvakru/base/data/library.dart';
 import 'package:sylvakru/base/my_audio_metadata.dart';
+import 'package:sylvakru/base/services/jam_bridge_service.dart';
 import 'package:sylvakru/base/services/stream_client.dart';
 import 'package:sylvakru/base/services/webdav_client.dart';
 import 'package:sylvakru/base/services/logger.dart';
@@ -247,12 +249,23 @@ Future<void> setParsedLyrics(MyAudioMetadata song) async {
   String lyrics = '';
 
   if (sourceType == .navidrome || sourceType == .feiniu) {
-    final lycFile = File(song.lrcPath!);
-    if (await lycFile.exists()) {
+    final lrcPath = song.lrcPath;
+    final lycFile = lrcPath != null ? File(lrcPath) : null;
+    if (lycFile != null && await lycFile.exists()) {
       lyrics = await lycFile.readAsString();
     } else {
-      lyrics = await streamClient?.getLyricsById(song.id) ?? '';
-      if (lyrics.isNotEmpty) {
+      final useJamLyricsFirst =
+          jamBridge.isActive && !library.id2Song.containsKey(song.id);
+      if (useJamLyricsFirst) {
+        lyrics = await jamBridge.fetchProxyLyricsLrc(song.id);
+      }
+      if (lyrics.isEmpty) {
+        lyrics = await streamClient?.getLyricsById(song.id) ?? '';
+      }
+      if (lyrics.isEmpty && jamBridge.isActive && !useJamLyricsFirst) {
+        lyrics = await jamBridge.fetchProxyLyricsLrc(song.id);
+      }
+      if (lyrics.isNotEmpty && lycFile != null) {
         await lycFile.create(recursive: true);
         await lycFile.writeAsString(lyrics);
       }

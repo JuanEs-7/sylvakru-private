@@ -9,6 +9,8 @@ import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:image/image.dart' as img;
 import 'package:sylvakru/base/app.dart';
+import 'package:sylvakru/base/data/library.dart';
+import 'package:sylvakru/base/services/jam_bridge_service.dart';
 import 'package:sylvakru/base/services/logger.dart';
 import 'package:sylvakru/base/services/picture_load_scheduler.dart';
 import 'package:sylvakru/base/services/stream_client.dart';
@@ -91,17 +93,30 @@ Future<void> _loadPicture(MyPicture picture) async {
         }
         break;
       default:
-        bytes = await streamClient?.getPictureBytes(picture.id);
+        final useJamCoverFirst =
+            jamBridge.isActive &&
+            !library.id2Song.containsKey(picture.id) &&
+            jamBridge.resolveUidForMediaId(picture.id) != null;
+        if (useJamCoverFirst) {
+          bytes = await jamBridge.fetchProxyCoverBytesForId(picture.id);
+        }
+        bytes ??= await streamClient?.getPictureBytes(picture.id);
+        if (bytes == null && jamBridge.isActive) {
+          bytes = await jamBridge.fetchProxyCoverBytesForId(picture.id);
+        }
         break;
     }
 
-    if (bytes != null) {
+    if (bytes != null && bytes.isNotEmpty) {
       File pictureFile = File(picture.path);
       if (!await pictureFile.exists()) {
         await pictureFile.create(recursive: true);
       }
       await pictureFile.writeAsBytes(bytes);
       picture.isExist = true;
+      picture.isLoaded = true;
+      picture.changeNotifier.value++;
+      return;
     }
   } catch (e) {
     logger.output(e.toString());
