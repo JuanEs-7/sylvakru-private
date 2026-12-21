@@ -65,12 +65,18 @@ jobs:
         env:
           SIDEFEED_URL: ${{ secrets.SIDEFEED_URL }}
           SIDEFEED_FEED_TOKEN: ${{ secrets.SIDEFEED_FEED_TOKEN }}
+          SIDEFEED_UPLOAD_KEY: ${{ secrets.SIDEFEED_UPLOAD_KEY }}
         run: |
           BUILD_NUM=$((100 + GITHUB_RUN_NUMBER))
           VERSION="4.6.${GITHUB_RUN_NUMBER}"
           FEED_URL=""
           if [ -n "$SIDEFEED_URL" ] && [ -n "$SIDEFEED_FEED_TOKEN" ]; then
             FEED_URL="${SIDEFEED_URL%/}/s/${SIDEFEED_FEED_TOKEN}/android/latest.json"
+          fi
+          if [ -n "$SIDEFEED_URL" ] && [ -n "$SIDEFEED_UPLOAD_KEY" ]; then
+            echo "use_sidefeed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_sidefeed=false" >> "$GITHUB_OUTPUT"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
@@ -81,7 +87,8 @@ jobs:
             --dart-define="SYLVAKRU_BUILD_NUMBER=$BUILD_NUM"
           ls -lh build/app/outputs/flutter-apk/*.apk
 
-      - name: Upload Android APK artifact
+      - name: Upload Android APK artifact (fallback only when SideFeed is not configured)
+        if: steps.build.outputs.use_sidefeed != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Sylvakru-Android-APK
