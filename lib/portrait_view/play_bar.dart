@@ -105,10 +105,10 @@ class PlayBar extends StatelessWidget {
                 ),
                 SizedBox(
                   width: 38,
-                  child: ListenableBuilder(
-                    listenable: jamBridge,
-                    builder: (context, _) {
-                      final active = jamBridge.isActive;
+                  child: ValueListenableBuilder(
+                    valueListenable: jamBridge.badgeNotifier,
+                    builder: (context, badge, _) {
+                      final active = badge.active;
                       return IconButton(
                         padding: EdgeInsets.zero,
                         icon: Icon(

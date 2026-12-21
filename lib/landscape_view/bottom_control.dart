@@ -158,10 +158,14 @@ class BottomControl extends StatelessWidget {
       children: [
         Spacer(),
         ListenableBuilder(
-          listenable: Listenable.merge([jamBridge, iconColor.valueNotifier]),
+          listenable: Listenable.merge([
+            jamBridge.badgeNotifier,
+            iconColor.valueNotifier,
+          ]),
           builder: (context, _) {
-            final active = jamBridge.isActive;
-            final count = jamBridge.room?.onlineCount ?? 0;
+            final badge = jamBridge.badgeNotifier.value;
+            final active = badge.active;
+            final count = badge.count;
             return IconButton(
               tooltip: active
                   ? 'Jam active ($count online)'

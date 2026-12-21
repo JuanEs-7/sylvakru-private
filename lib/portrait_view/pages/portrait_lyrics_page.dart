@@ -1096,12 +1096,13 @@ class _PortraitLyricsPageState extends State<PortraitLyricsPage> {
   Widget _jamActionButton(BuildContext context, {bool pillStyle = false}) {
     return ListenableBuilder(
       listenable: Listenable.merge([
-        jamBridge,
+        jamBridge.badgeNotifier,
         lyricsPageForegroundColor.valueNotifier,
       ]),
       builder: (context, _) {
-        final active = jamBridge.isActive;
-        final count = jamBridge.room?.onlineCount ?? 0;
+        final badge = jamBridge.badgeNotifier.value;
+        final active = badge.active;
+        final count = badge.count;
         final fg = lyricsPageForegroundColor.value;
 
         if (pillStyle) {

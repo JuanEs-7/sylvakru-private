@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:audio_tags_lofty/audio_tags_lofty.dart';
 import 'package:sylvakru/base/data/library.dart';
 import 'package:sylvakru/base/my_audio_metadata.dart';
+import 'package:sylvakru/base/services/stream_client.dart';
 import 'package:sylvakru/base/utils/metadata_utils.dart';
 
 enum JamMode {
@@ -48,6 +49,9 @@ class JamTrackInputDto {
   final String? album;
   final int durationMs;
   final String? coverArtId;
+  final String? streamU;
+  final String? streamT;
+  final String? streamS;
 
   const JamTrackInputDto({
     required this.songId,
@@ -56,10 +60,35 @@ class JamTrackInputDto {
     this.album,
     this.durationMs = 0,
     this.coverArtId,
+    this.streamU,
+    this.streamT,
+    this.streamS,
   });
 
   factory JamTrackInputDto.fromMetadata(MyAudioMetadata song) {
     final artist = getArtist(song).trim();
+    String? streamU;
+    String? streamT;
+    String? streamS;
+    if (streamClient != null && library.id2Song.containsKey(song.id)) {
+      try {
+        final uri = Uri.tryParse(streamClient!.getStreamUrl(song.id));
+        final qp = uri?.queryParameters;
+        final u = qp?['u']?.trim();
+        final t = qp?['t']?.trim();
+        final s = qp?['s']?.trim();
+        if (u != null &&
+            u.isNotEmpty &&
+            t != null &&
+            t.isNotEmpty &&
+            s != null &&
+            s.isNotEmpty) {
+          streamU = u;
+          streamT = t;
+          streamS = s;
+        }
+      } catch (_) {}
+    }
     return JamTrackInputDto(
       songId: song.id,
       title: getTitle(song),
@@ -67,6 +96,9 @@ class JamTrackInputDto {
       album: song.album,
       durationMs: (song.duration?.inMilliseconds ?? 0).clamp(0, 86400000),
       coverArtId: song.coverId ?? song.id,
+      streamU: streamU,
+      streamT: streamT,
+      streamS: streamS,
     );
   }
 
@@ -77,6 +109,9 @@ class JamTrackInputDto {
     'album': album,
     'duration_ms': durationMs,
     'cover_art_id': coverArtId,
+    if (streamU != null) 'stream_u': streamU,
+    if (streamT != null) 'stream_t': streamT,
+    if (streamS != null) 'stream_s': streamS,
   };
 }
 

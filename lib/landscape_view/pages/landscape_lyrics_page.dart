@@ -299,13 +299,13 @@ class _LandscapeLyricsPageState extends State<LandscapeLyricsPage> {
                           );
                         },
                       ),
-                      ListenableBuilder(
-                        listenable: jamBridge,
-                        builder: (context, _) {
-                          final active = jamBridge.isActive;
+                      ValueListenableBuilder(
+                        valueListenable: jamBridge.badgeNotifier,
+                        builder: (context, badge, _) {
+                          final active = badge.active;
                           return IconButton(
                             tooltip: active
-                                ? 'Jam (${jamBridge.room?.onlineCount ?? 0} online)'
+                                ? 'Jam (${badge.count} online)'
                                 : 'Jam Session',
                             color: active
                                 ? Colors.greenAccent

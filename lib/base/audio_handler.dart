@@ -81,12 +81,12 @@ Future<void> initAudioService() async {
   await _session.setActive(true);
 
   _session.becomingNoisyEventStream.listen((_) {
-    audioHandler.pause();
+    audioHandler.pauseLocalOnly();
   });
 
   _session.interruptionEventStream.listen((event) {
     if (event.begin) {
-      audioHandler.pause();
+      audioHandler.pauseLocalOnly();
     }
   });
 
@@ -167,19 +167,21 @@ class MyAudioHandler extends BaseAudioHandler {
         final position = _player.state.position;
         final duration = _player.state.duration;
 
-        // fake completed
-        if ((duration - position).inSeconds > 2) {
-          await pause();
+        // Guard against failed/aborted HTTP streams (e.g. 502/404 where duration == 0)
+        // and never broadcast a room-wide pause when a local stream errors out.
+        if (duration.inMilliseconds < 1500 ||
+            (duration - position).inSeconds > 2) {
+          await pauseLocalOnly();
           return;
         }
 
         if (Loader.busy) {
-          await pause();
+          await pauseLocalOnly();
           return;
         }
 
         if (needPause) {
-          await pause();
+          await pauseLocalOnly();
         }
 
         if (jamBridge.interceptLocalTrackCompleted()) {
@@ -414,7 +416,7 @@ class MyAudioHandler extends BaseAudioHandler {
       await load(start: Duration(milliseconds: int.tryParse(positionMs) ?? 0));
 
       if (isPlayingNotifier.value) {
-        _positionTimer ??= Timer.periodic(Duration(seconds: 1), (_) {
+        _positionTimer ??= Timer.periodic(const Duration(seconds: 3), (_) {
           _positionState.writeAsString(getPosition().inMilliseconds.toString());
         });
       }
@@ -903,7 +905,7 @@ class MyAudioHandler extends BaseAudioHandler {
     Map<String, String>? overrideHeaders,
   }) async {
     if (queue.isEmpty || index < 0 || index >= queue.length) {
-      await pause();
+      await pauseLocalOnly();
       return;
     }
     playQueue = List.from(queue);
@@ -938,6 +940,9 @@ class MyAudioHandler extends BaseAudioHandler {
                 resource = tmpPath;
               }
             case .navidrome:
+              // Stateless salted MD5 URL — skip redundant ping RTT for instant Jam track start
+              resource = streamClient?.getStreamUrl(currentSong.id);
+              headers = streamClient?.headers;
             case .emby:
             case .feiniu:
               await streamClient?.ping();
@@ -968,7 +973,7 @@ class MyAudioHandler extends BaseAudioHandler {
       await updateIsPlaying(shouldPlay);
       if (shouldPlay) {
         _playLastSyncTime = DateTime.now();
-        _positionTimer ??= Timer.periodic(Duration(seconds: 1), (_) {
+        _positionTimer ??= Timer.periodic(const Duration(seconds: 3), (_) {
           _positionState.writeAsString(getPosition().inMilliseconds.toString());
         });
       } else {
@@ -985,37 +990,43 @@ class MyAudioHandler extends BaseAudioHandler {
 
   bool get isBuffering => _player.state.buffering;
 
-  Future<void> setJamRate(double rate) async {
-    try {
-      await _player.setRate(rate);
-    } catch (e) {
-      logger.output('[JamBridge] setRate error: $e');
-    }
-  }
-
-  @override
-  Future<void> play() async {
-    if (jamBridge.interceptLocalPlay()) return;
+  Future<void> playLocalOnly() async {
     if (playQueue.isEmpty) return;
     _player.play();
-
     await updateIsPlaying(true);
     updatePlaybackState();
-
-    _positionTimer ??= Timer.periodic(Duration(seconds: 1), (_) {
+    _positionTimer ??= Timer.periodic(const Duration(seconds: 3), (_) {
       _positionState.writeAsString(getPosition().inMilliseconds.toString());
     });
   }
 
-  @override
-  Future<void> pause() async {
-    if (jamBridge.interceptLocalPause()) return;
+  Future<void> pauseLocalOnly() async {
     _player.pause();
     await updateIsPlaying(false);
     updatePlaybackState();
     _positionTimer?.cancel();
     _positionTimer = null;
     _positionState.writeAsString(getPosition().inMilliseconds.toString());
+  }
+
+  Future<void> seekLocalOnly(Duration position) async {
+    updatePlaybackState(postion: position);
+    await _player.seek(position);
+    await Future.delayed(const Duration(milliseconds: 50));
+    updateLyricsNotifier.value++;
+    _positionState.writeAsString(getPosition().inMilliseconds.toString());
+  }
+
+  @override
+  Future<void> play() async {
+    if (jamBridge.interceptLocalPlay()) return;
+    await playLocalOnly();
+  }
+
+  @override
+  Future<void> pause() async {
+    if (jamBridge.interceptLocalPause()) return;
+    await pauseLocalOnly();
   }
 
   @override
@@ -1033,12 +1044,7 @@ class MyAudioHandler extends BaseAudioHandler {
   @override
   Future<void> seek(Duration position) async {
     if (jamBridge.interceptLocalSeek(position)) return;
-    updatePlaybackState(postion: position);
-    await _player.seek(position);
-    // ensure position is updated
-    await Future.delayed(Duration(milliseconds: 50));
-    updateLyricsNotifier.value++;
-    _positionState.writeAsString(getPosition().inMilliseconds.toString());
+    await seekLocalOnly(position);
   }
 
   @override

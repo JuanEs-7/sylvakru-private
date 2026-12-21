@@ -188,11 +188,11 @@ class Sidebar extends StatelessWidget {
                     SliverToBoxAdapter(child: SizedBox(height: 5)),
 
                     SliverToBoxAdapter(
-                      child: ListenableBuilder(
-                        listenable: jamBridge,
-                        builder: (context, _) {
-                          final active = jamBridge.isActive;
-                          final count = jamBridge.room?.onlineCount ?? 0;
+                      child: ValueListenableBuilder(
+                        valueListenable: jamBridge.badgeNotifier,
+                        builder: (context, badge, _) {
+                          final active = badge.active;
+                          final count = badge.count;
                           return sidebarItem(
                             label: 'jam_bridge',
                             leading: Icon(
@@ -200,7 +200,7 @@ class Sidebar extends StatelessWidget {
                               size: 26,
                               color: active ? Colors.greenAccent : null,
                             ),
-                            content: active ? 'Jam · ${jamBridge.room?.code ?? ''}' : 'Jam',
+                            content: active ? 'Jam · ${badge.code}' : 'Jam',
                             trailing: active
                                 ? Container(
                                     padding: const EdgeInsets.symmetric(
