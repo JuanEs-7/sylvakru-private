@@ -1,4 +1,4 @@
-name: Build Sylvakru (Android APK + Windows)
+name: Build Sylvakru (Android APK + SideFeed OTA + Windows)
 
 on:
   push:
@@ -39,11 +39,46 @@ jobs:
 
       - name: Analyze bridge modules & run unit tests
         run: |
-          flutter analyze --no-fatal-infos lib/base/services/lyric_bridge_service.dart lib/base/services/jam_bridge_models.dart lib/base/services/jam_bridge_service.dart lib/base/widgets/lyric_bridge_settings_dialog.dart lib/base/widgets/jam_bridge_settings_dialog.dart lib/base/widgets/jam_session_sheet.dart test/bridges_test.dart
+          flutter analyze --no-fatal-infos lib/base/services/lyric_bridge_service.dart lib/base/services/jam_bridge_models.dart lib/base/services/jam_bridge_service.dart lib/base/services/sidefeed_updater.dart lib/base/widgets/lyric_bridge_settings_dialog.dart lib/base/widgets/jam_bridge_settings_dialog.dart lib/base/widgets/jam_session_sheet.dart test/bridges_test.dart
           flutter test test/bridges_test.dart
 
-      - name: Build Android Release APK
-        run: flutter build apk --release
+      - name: Configure fixed release signing keystore (if secrets provided)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release-keystore.jks
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=release-keystore.jks\n' \
+              "$ANDROID_KEYSTORE_PASSWORD" \
+              "${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" \
+              "${ANDROID_KEY_ALIAS:-sylvakru}" > android/key.properties
+            echo "Fixed Android release keystore configured."
+          else
+            echo "No ANDROID_KEYSTORE_BASE64 secret found — falling back to debug signing."
+          fi
+
+      - name: Compute build metadata & Build Android Release APK
+        id: build
+        env:
+          SIDEFEED_URL: ${{ secrets.SIDEFEED_URL }}
+          SIDEFEED_FEED_TOKEN: ${{ secrets.SIDEFEED_FEED_TOKEN }}
+        run: |
+          BUILD_NUM=$((100 + GITHUB_RUN_NUMBER))
+          VERSION="4.6.${GITHUB_RUN_NUMBER}"
+          FEED_URL=""
+          if [ -n "$SIDEFEED_URL" ] && [ -n "$SIDEFEED_FEED_TOKEN" ]; then
+            FEED_URL="${SIDEFEED_URL%/}/s/${SIDEFEED_FEED_TOKEN}/android/latest.json"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+          flutter build apk --release \
+            --build-name="$VERSION" \
+            --build-number="$BUILD_NUM" \
+            --dart-define="SIDEFEED_ANDROID_FEED_URL=$FEED_URL" \
+            --dart-define="SYLVAKRU_BUILD_NUMBER=$BUILD_NUM"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
@@ -51,6 +86,29 @@ jobs:
           name: Sylvakru-Android-APK
           path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 14
+
+      - name: Publish signed APK to private SideFeed server
+        env:
+          SIDEFEED_URL: ${{ secrets.SIDEFEED_URL }}
+          SIDEFEED_UPLOAD_KEY: ${{ secrets.SIDEFEED_UPLOAD_KEY }}
+          VERSION: ${{ steps.build.outputs.version }}
+          BUILD_NUM: ${{ steps.build.outputs.build_num }}
+        run: |
+          if [ -z "$SIDEFEED_URL" ] || [ -z "$SIDEFEED_UPLOAD_KEY" ]; then
+            echo "SIDEFEED_URL or SIDEFEED_UPLOAD_KEY not set — skipping SideFeed publish."
+            exit 0
+          fi
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          BASE_URL="${SIDEFEED_URL%/}"
+          curl -fsS -X POST "${BASE_URL}/v1/android/publish" \
+            -H "X-Upload-Key: ${SIDEFEED_UPLOAD_KEY}" \
+            -F "apk=@build/app/outputs/flutter-apk/app-release.apk" \
+            -F "version=${VERSION}" \
+            -F "build_version=${BUILD_NUM}" \
+            -F "app_name=Sylvakru" \
+            -F "release_notes=${COMMIT_MSG}"
+          echo ""
+          echo "Published Sylvakru ${VERSION} (build ${BUILD_NUM}) to private SideFeed."
 
   build-windows:
     name: Build Windows Desktop

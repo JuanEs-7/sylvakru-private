@@ -36,6 +36,7 @@ import 'package:sylvakru/base/widgets/my_switch.dart';
 import 'package:sylvakru/base/widgets/lyric_list_view.dart';
 import 'package:sylvakru/base/services/lyric_bridge_service.dart';
 import 'package:sylvakru/base/services/jam_bridge_service.dart';
+import 'package:sylvakru/base/services/sidefeed_updater.dart';
 import 'package:sylvakru/base/widgets/lyric_bridge_settings_dialog.dart';
 import 'package:sylvakru/base/widgets/jam_bridge_settings_dialog.dart';
 import 'package:smooth_corner/smooth_corner.dart';
@@ -1099,7 +1100,26 @@ class _SettingsListState extends State<SettingsList> {
     return ListTile(
       leading: ImageIcon(checkUpdateImage, size: iconSize),
       title: Text(l10n.checkUpdate),
+      subtitle: Platform.isAndroid
+          ? Text(
+              sideFeedUpdater.isConfigured
+                  ? 'SideFeed privado${SideFeedUpdaterService.currentBuildNumber > 0 ? ' · build ${SideFeedUpdaterService.currentBuildNumber}' : ''}'
+                  : 'Toca el ícono de ajustes para vincular tu SideFeed',
+              style: const TextStyle(fontSize: 12),
+            )
+          : null,
+      trailing: Platform.isAndroid
+          ? IconButton(
+              tooltip: 'Configurar URL de SideFeed',
+              icon: const Icon(Icons.tune_rounded, size: 18),
+              onPressed: () => sideFeedUpdater.showConfigDialog(context),
+            )
+          : null,
       onTap: () async {
+        if (Platform.isAndroid && sideFeedUpdater.isConfigured) {
+          await sideFeedUpdater.checkManually(context);
+          return;
+        }
         final url = Uri.parse(
           'https://api.github.com/repos/AfalpHy/sylvakru/releases/latest',
         );

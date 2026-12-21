@@ -13,6 +13,7 @@ import 'package:sylvakru/base/app.dart';
 import 'package:sylvakru/base/services/logger.dart';
 import 'package:sylvakru/base/services/lyric_bridge_service.dart';
 import 'package:sylvakru/base/services/jam_bridge_service.dart';
+import 'package:sylvakru/base/services/sidefeed_updater.dart';
 import 'package:sylvakru/base/services/keyboard.dart';
 import 'package:sylvakru/base/services/my_tray_listener.dart';
 import 'package:sylvakru/base/services/my_window_listener.dart';
@@ -57,6 +58,8 @@ Future<void> main() async {
   await logger.init();
   await lyricBridge.init();
   await jamBridge.init();
+  await sideFeedUpdater.init();
+  sideFeedUpdater.scheduleStartupCheck();
 
   if (isMobile) {
     final screenRadius = await CornerRadiusPlugin.init();
