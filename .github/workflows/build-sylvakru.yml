@@ -74,17 +74,18 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
-          flutter build apk --release \
+          flutter build apk --release --split-per-abi \
             --build-name="$VERSION" \
             --build-number="$BUILD_NUM" \
             --dart-define="SIDEFEED_ANDROID_FEED_URL=$FEED_URL" \
             --dart-define="SYLVAKRU_BUILD_NUMBER=$BUILD_NUM"
+          ls -lh build/app/outputs/flutter-apk/*.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Sylvakru-Android-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 14
 
       - name: Publish signed APK to private SideFeed server
@@ -102,7 +103,7 @@ jobs:
           BASE_URL="${SIDEFEED_URL%/}"
           curl -fsS -X POST "${BASE_URL}/v1/android/publish" \
             -H "X-Upload-Key: ${SIDEFEED_UPLOAD_KEY}" \
-            -F "apk=@build/app/outputs/flutter-apk/app-release.apk" \
+            -F "apk=@build/app/outputs/flutter-apk/app-arm64-v8a-release.apk" \
             -F "version=${VERSION}" \
             -F "build_version=${BUILD_NUM}" \
             -F "app_name=Sylvakru" \
