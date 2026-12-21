@@ -891,13 +891,16 @@ class MyAudioHandler extends BaseAudioHandler {
     );
   }
 
-  /// Applies an authoritative JamBridge track + queue snapshot directly on `media_kit`
-  /// using atomic seek-on-open (`Media(..., start: startPosition)`) so synced audio starts cleanly.
+  /// Fast, non-blocking Jam track loader:
+  /// Opens the audio stream PAUSED at [startPosition] immediately before fetching lyrics/colors,
+  /// supports JamBridge proxy stream URL + headers for tracks absent from the user's Navidrome,
+  /// and resolves once mpv finishes initial buffering (max 8s) so scheduled start fires on time.
   Future<void> applyJamTrackLoad({
     required List<MyAudioMetadata> queue,
     required int index,
     required Duration startPosition,
-    required bool shouldPlay,
+    String? overrideResource,
+    Map<String, String>? overrideHeaders,
   }) async {
     if (queue.isEmpty || index < 0 || index >= queue.length) {
       await pause();
@@ -905,17 +908,110 @@ class MyAudioHandler extends BaseAudioHandler {
     }
     playQueue = List.from(queue);
     currentIndex = index;
-    await updateIsPlaying(shouldPlay);
-    await load(start: startPosition);
-    if (shouldPlay) {
-      _positionTimer ??= Timer.periodic(Duration(seconds: 1), (_) {
-        _positionState.writeAsString(getPosition().inMilliseconds.toString());
-      });
-    } else {
+    final currentSong = playQueue[currentIndex];
+    loadingSong = true;
+
+    currentSongNotifier.value = currentSong;
+    currentLyricsIndexNotifier.value = -1;
+    lyricsActiveIndicesNotifier.value = const [];
+    _lastWidgetLyricsActive = '-1';
+    updateServiceMediaItem(currentSong);
+
+    // Fetch lyrics & cover art colors in background so audio stream starts immediately
+    unawaited(_setLyricsAndUpdateColors(currentSong).catchError((_) {}));
+
+    try {
+      String? resource = overrideResource;
+      Map<String, String>? headers = overrideHeaders;
+      if (resource == null) {
+        if (currentSong.cacheExist && currentSong.cachePath != null) {
+          resource = currentSong.cachePath!;
+        } else {
+          switch (sourceType) {
+            case .webdav:
+              final tmpPath = await covertToRedirectPathIfNeed(
+                currentSong.path!,
+              );
+              if (tmpPath == null) {
+                headers = webdavClient?.headers;
+              } else {
+                resource = tmpPath;
+              }
+            case .navidrome:
+            case .emby:
+            case .feiniu:
+              await streamClient?.ping();
+              resource = streamClient?.getStreamUrl(currentSong.id);
+              headers = streamClient?.headers;
+            default:
+              break;
+          }
+          resource ??= currentSong.path!;
+        }
+      }
+
+      await _player.setRate(1.0);
+      await _player.open(
+        Media(resource, httpHeaders: headers, start: startPosition),
+        play: false,
+      );
+      await updateIsPlaying(false);
       _positionTimer?.cancel();
       _positionTimer = null;
+      updatePlaybackState(postion: startPosition);
+
+      final ready = Completer<void>();
+      bool sawBuffering = _player.state.buffering;
+      Timer? settleTimer;
+      Timer? maxTimer;
+
+      void finish() {
+        if (!ready.isCompleted) ready.complete();
+      }
+
+      final bufSub = _player.stream.buffering.listen((b) {
+        if (b) {
+          sawBuffering = true;
+          settleTimer?.cancel();
+        } else if (sawBuffering) {
+          finish();
+        }
+      });
+      final durSub = _player.stream.duration.listen((d) {
+        if (d > Duration.zero && !_player.state.buffering) {
+          finish();
+        }
+      });
+
+      if (_player.state.duration > Duration.zero && !_player.state.buffering) {
+        finish();
+      } else {
+        settleTimer = Timer(const Duration(milliseconds: 350), () {
+          if (!_player.state.buffering) finish();
+        });
+      }
+      maxTimer = Timer(const Duration(seconds: 8), finish);
+
+      await ready.future;
+      settleTimer?.cancel();
+      maxTimer.cancel();
+      await bufSub.cancel();
+      await durSub.cancel();
+    } catch (error) {
+      logger.output("[JamBridge load ${currentSong.title}] $error");
+    } finally {
+      loadingSong = false;
     }
-    updatePlaybackState(postion: startPosition);
+  }
+
+  bool get isBuffering => _player.state.buffering;
+
+  Future<void> setJamRate(double rate) async {
+    try {
+      await _player.setRate(rate);
+    } catch (e) {
+      logger.output('[JamBridge] setRate error: $e');
+    }
   }
 
   @override

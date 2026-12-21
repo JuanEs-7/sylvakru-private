@@ -138,6 +138,76 @@ class JamTrackDto {
   }
 }
 
+class JamHistoryEntryDto extends JamTrackDto {
+  final int playedAtMs;
+
+  const JamHistoryEntryDto({
+    required super.uid,
+    required super.songId,
+    required super.title,
+    required super.artist,
+    super.album,
+    required super.durationMs,
+    super.coverArtId,
+    required super.addedById,
+    required super.addedByName,
+    required super.addedAtMs,
+    required this.playedAtMs,
+  });
+
+  factory JamHistoryEntryDto.fromJson(Map<String, dynamic> json) {
+    final base = JamTrackDto.fromJson(json);
+    return JamHistoryEntryDto(
+      uid: base.uid,
+      songId: base.songId,
+      title: base.title,
+      artist: base.artist,
+      album: base.album,
+      durationMs: base.durationMs,
+      coverArtId: base.coverArtId,
+      addedById: base.addedById,
+      addedByName: base.addedByName,
+      addedAtMs: base.addedAtMs,
+      playedAtMs: (json['played_at_ms'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class JamSuggestionDto extends JamTrackDto {
+  final int suggestedAtMs;
+
+  const JamSuggestionDto({
+    required super.uid,
+    required super.songId,
+    required super.title,
+    required super.artist,
+    super.album,
+    required super.durationMs,
+    super.coverArtId,
+    required super.addedById,
+    required super.addedByName,
+    required super.addedAtMs,
+    required this.suggestedAtMs,
+  });
+
+  factory JamSuggestionDto.fromJson(Map<String, dynamic> json) {
+    final base = JamTrackDto.fromJson(json);
+    return JamSuggestionDto(
+      uid: base.uid,
+      songId: base.songId,
+      title: base.title,
+      artist: base.artist,
+      album: base.album,
+      durationMs: base.durationMs,
+      coverArtId: base.coverArtId,
+      addedById: base.addedById,
+      addedByName: base.addedByName,
+      addedAtMs: base.addedAtMs,
+      suggestedAtMs: (json['suggested_at_ms'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class JamPlaybackAnchorDto {
   final bool isPlaying;
   final int anchorPositionMs;
@@ -159,6 +229,13 @@ class JamPlaybackAnchorDto {
           (json['anchor_server_time_ms'] as num?)?.toInt() ?? 0,
       playbackRate: (json['playback_rate'] as num?)?.toDouble() ?? 1.0,
     );
+  }
+
+  /// Positive if the server scheduled this anchor in the future (`lead` ms ahead).
+  int scheduledDelayMs(int clockOffsetMs, {int? nowLocalMs}) {
+    final now = nowLocalMs ?? DateTime.now().millisecondsSinceEpoch;
+    final estServerNow = now + clockOffsetMs;
+    return anchorServerTimeMs - estServerNow;
   }
 
   int expectedPositionMs(int clockOffsetMs, {int? nowLocalMs}) {
@@ -212,6 +289,8 @@ class JamRoomSnapshotDto {
   final int currentIndex;
   final JamPlaybackAnchorDto playback;
   final List<JamTrackDto> queue;
+  final List<JamHistoryEntryDto> history;
+  final List<JamSuggestionDto> suggestions;
   final List<JamParticipantDto> participants;
   final int stateVersion;
   final int serverTimeMs;
@@ -225,6 +304,8 @@ class JamRoomSnapshotDto {
     required this.currentIndex,
     required this.playback,
     required this.queue,
+    this.history = const [],
+    this.suggestions = const [],
     required this.participants,
     required this.stateVersion,
     required this.serverTimeMs,
@@ -252,6 +333,19 @@ class JamRoomSnapshotDto {
       ),
       queue: ((json['queue'] as List?) ?? const [])
           .map((e) => JamTrackDto.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      history: ((json['history'] as List?) ?? const [])
+          .map(
+            (e) => JamHistoryEntryDto.fromJson(
+              Map<String, dynamic>.from(e as Map),
+            ),
+          )
+          .toList(),
+      suggestions: ((json['suggestions'] as List?) ?? const [])
+          .map(
+            (e) =>
+                JamSuggestionDto.fromJson(Map<String, dynamic>.from(e as Map)),
+          )
           .toList(),
       participants: ((json['participants'] as List?) ?? const [])
           .map(
@@ -381,6 +475,12 @@ class JamReactionBanner {
   const JamReactionBanner(this.emoji, this.fromName, this.timestampMs);
 }
 
+class JamClockSample {
+  final int offsetMs;
+  final int rttMs;
+  const JamClockSample({required this.offsetMs, required this.rttMs});
+}
+
 class JamClockMath {
   static int computeOffsetMs({
     required int t1ClientSend,
@@ -389,6 +489,28 @@ class JamClockMath {
     required int t4ClientRecv,
   }) {
     return ((t2ServerRecv - t1ClientSend) + (t3ServerSend - t4ClientRecv)) ~/ 2;
+  }
+
+  static int computeRttMs({
+    required int t1ClientSend,
+    required int t2ServerRecv,
+    required int t3ServerSend,
+    required int t4ClientRecv,
+  }) {
+    final rtt = (t4ClientRecv - t1ClientSend) - (t3ServerSend - t2ServerRecv);
+    return rtt < 0 ? 0 : rtt;
+  }
+
+  /// Picks the offset from the sample with the lowest network RTT (least jitter).
+  static int pickBestOffsetMs(List<JamClockSample> samples) {
+    if (samples.isEmpty) return 0;
+    var best = samples.first;
+    for (final s in samples.skip(1)) {
+      if (s.rttMs < best.rttMs) {
+        best = s;
+      }
+    }
+    return best.offsetMs;
   }
 
   static int median(List<int> samples) {
@@ -400,7 +522,7 @@ class JamClockMath {
   static bool shouldCorrectDrift({
     required int localPosMs,
     required int expectedPosMs,
-    int thresholdMs = 1200,
+    int thresholdMs = 700,
   }) {
     return (localPosMs - expectedPosMs).abs() >= thresholdMs;
   }

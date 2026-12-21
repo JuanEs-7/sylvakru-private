@@ -94,31 +94,39 @@ void main() {
       expect(offset, 500);
     });
 
-    test('median picks robust center sample', () {
+    test('pickBestOffsetMs selects lowest-RTT sample and median works', () {
+      expect(
+        JamClockMath.pickBestOffsetMs(const [
+          JamClockSample(offsetMs: 800, rttMs: 240),
+          JamClockSample(offsetMs: 495, rttMs: 28),
+          JamClockSample(offsetMs: 620, rttMs: 110),
+        ]),
+        495,
+      );
       expect(JamClockMath.median([120, 480, 500, 510, 9999]), 500);
       expect(JamClockMath.median(const []), 0);
     });
 
-    test('drift threshold honors 1200ms tolerance', () {
+    test('drift threshold honors 700ms tolerance', () {
       expect(
         JamClockMath.shouldCorrectDrift(
           localPosMs: 10000,
-          expectedPosMs: 10800,
-          thresholdMs: 1200,
+          expectedPosMs: 10500,
+          thresholdMs: 700,
         ),
         isFalse,
       );
       expect(
         JamClockMath.shouldCorrectDrift(
           localPosMs: 10000,
-          expectedPosMs: 11500,
-          thresholdMs: 1200,
+          expectedPosMs: 10900,
+          thresholdMs: 700,
         ),
         isTrue,
       );
     });
 
-    test('JamPlaybackAnchorDto extrapolates playing position and freezes paused position', () {
+    test('JamPlaybackAnchorDto handles future scheduled starts and paused anchors', () {
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       final paused = JamPlaybackAnchorDto(
         isPlaying: false,
@@ -126,7 +134,17 @@ void main() {
         anchorServerTimeMs: nowMs - 10000,
         playbackRate: 1.0,
       );
-      expect(paused.expectedPositionMs(0), 42000);
+      expect(paused.expectedPositionMs(0, nowLocalMs: nowMs), 42000);
+
+      // Future anchor (1500ms ahead): clamps expected position to anchorPositionMs
+      final scheduled = JamPlaybackAnchorDto(
+        isPlaying: true,
+        anchorPositionMs: 12000,
+        anchorServerTimeMs: nowMs + 1500,
+        playbackRate: 1.0,
+      );
+      expect(scheduled.scheduledDelayMs(0, nowLocalMs: nowMs), 1500);
+      expect(scheduled.expectedPositionMs(0, nowLocalMs: nowMs), 12000);
 
       final playing = JamPlaybackAnchorDto(
         isPlaying: true,
@@ -134,9 +152,8 @@ void main() {
         anchorServerTimeMs: nowMs - 5000,
         playbackRate: 1.0,
       );
-      final expected = playing.expectedPositionMs(0);
-      expect(expected, greaterThanOrEqualTo(14800));
-      expect(expected, lessThanOrEqualTo(15500));
+      final expected = playing.expectedPositionMs(0, nowLocalMs: nowMs);
+      expect(expected, 15000);
     });
   });
 }
