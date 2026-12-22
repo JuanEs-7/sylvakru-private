@@ -28,8 +28,21 @@ class CoverArtWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pic = picture;
+    if (pic == null) {
+      return _buildShell(context);
+    }
+    return ValueListenableBuilder(
+      valueListenable: pic.changeNotifier,
+      builder: (context, changeCount, _) {
+        return _buildShell(context, keyVal: '${pic.id}_$changeCount');
+      },
+    );
+  }
+
+  Widget _buildShell(BuildContext context, {String? keyVal}) {
     return Material(
-      key: ValueKey(picture?.changeNotifier.value),
+      key: keyVal != null ? ValueKey(keyVal) : null,
       elevation: elevation,
       color: color ?? Colors.transparent,
       shape: SmoothRectangleBorder(

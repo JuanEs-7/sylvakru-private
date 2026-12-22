@@ -162,7 +162,7 @@ class MyAudioHandler extends BaseAudioHandler {
     _player.stream.error.listen((onData) {
       logger.output("player error:$onData");
       if (jamBridge.isActive && jamBridge.shouldPlayLocally) {
-        jamBridge.notifyStreamFailure();
+        jamBridge.notifyStreamFailure(reason: 'mpv_error:$onData');
       }
     });
 
@@ -177,7 +177,10 @@ class MyAudioHandler extends BaseAudioHandler {
             (duration - position).inSeconds > 2) {
           await pauseLocalOnly();
           if (jamBridge.isActive && jamBridge.shouldPlayLocally) {
-            jamBridge.notifyStreamFailure();
+            jamBridge.notifyStreamFailure(
+              reason:
+                  'premature_eof:pos=${position.inMilliseconds},dur=${duration.inMilliseconds}',
+            );
           }
           return;
         }
@@ -1003,6 +1006,11 @@ class MyAudioHandler extends BaseAudioHandler {
       updatePlaybackState(postion: startPosition);
     } catch (error) {
       logger.output("[JamBridge load ${currentSong.title}] $error");
+      jamBridge.sendDiag(
+        'apply_load_exc',
+        level: 'error',
+        data: {'song_id': currentSong.id, 'err': error.toString()},
+      );
     } finally {
       loadingSong = false;
     }

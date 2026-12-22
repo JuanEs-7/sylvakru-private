@@ -405,11 +405,13 @@ class JamBridgeSessionManager extends ChangeNotifier {
       );
       _credentials = creds;
       _room = creds.room;
+      _rebuildMediaIndex();
       _lastAppliedStateVersion = creds.room.stateVersion;
       _lastAppliedTrackUid = creds.room.currentTrack?.uid;
       _suppressNextWelcomeApply = true;
       _hasCalibratedClock = false;
       await _openWebSocket(creds, applyInitialSnapshot: false);
+      sendDiag('jam_started', data: {'code': creds.code, 'q_len': creds.room.queue.length});
       showCenterMessage('Jam started — ${formatDisplayCode(creds.code)}');
     } catch (e) {
       _lastError = e.toString();
@@ -442,11 +444,13 @@ class JamBridgeSessionManager extends ChangeNotifier {
       final creds = await _postJoin(cleanCode, cleanName);
       _credentials = creds;
       _room = creds.room;
+      _rebuildMediaIndex();
       _lastAppliedStateVersion = 0;
       _lastAppliedTrackUid = null;
       _suppressNextWelcomeApply = false;
       _hasCalibratedClock = false;
       await _openWebSocket(creds, applyInitialSnapshot: true);
+      sendDiag('jam_joined', data: {'code': creds.code, 'q_len': creds.room.queue.length});
       showCenterMessage('Joined Jam — ${creds.room.name}');
     } catch (e) {
       _lastError = e.toString();
@@ -682,25 +686,76 @@ class JamBridgeSessionManager extends ChangeNotifier {
     }
   }
 
+  String _appendApiKeyParam(String url) {
+    final key = _apiKey.trim();
+    if (key.isEmpty) return url;
+    return '$url&api_key=${Uri.encodeQueryComponent(key)}';
+  }
+
   String? proxyStreamUrlFor(String uid) {
     final creds = _credentials;
     if (_baseUrl.isEmpty || creds == null || uid.isEmpty) return null;
     final tok = Uri.encodeQueryComponent(creds.participantToken);
-    return '$_baseUrl/v1/rooms/${creds.code}/stream/$uid?token=$tok&format=raw';
+    return _appendApiKeyParam(
+      '$_baseUrl/v1/rooms/${creds.code}/stream/$uid?token=$tok&format=jam_mp3',
+    );
   }
 
   String? proxyCoverUrlFor(String uid, {int size = 300}) {
     final creds = _credentials;
     if (_baseUrl.isEmpty || creds == null || uid.isEmpty) return null;
     final tok = Uri.encodeQueryComponent(creds.participantToken);
-    return '$_baseUrl/v1/rooms/${creds.code}/cover/$uid?token=$tok&size=$size';
+    return _appendApiKeyParam(
+      '$_baseUrl/v1/rooms/${creds.code}/cover/$uid?token=$tok&size=$size',
+    );
   }
 
   String? proxyLyricsUrlFor(String uid) {
     final creds = _credentials;
     if (_baseUrl.isEmpty || creds == null || uid.isEmpty) return null;
     final tok = Uri.encodeQueryComponent(creds.participantToken);
-    return '$_baseUrl/v1/rooms/${creds.code}/lyrics/$uid?token=$tok';
+    return _appendApiKeyParam(
+      '$_baseUrl/v1/rooms/${creds.code}/lyrics/$uid?token=$tok',
+    );
+  }
+
+  /// Sends structured client telemetry to JamBridge (`/data/jambridge_diag.jsonl`) via WS or HTTP fallback.
+  void sendDiag(
+    String event, {
+    String level = 'info',
+    Map<String, dynamic>? data,
+  }) {
+    if (_baseUrl.isEmpty) return;
+    final socket = _ws;
+    if (socket != null && socket.readyState == WebSocket.open) {
+      socket.add(
+        jsonEncode({
+          'type': 'client_log',
+          'event': event,
+          'level': level,
+          if (data != null) 'data': data,
+        }),
+      );
+      return;
+    }
+    unawaited(
+      http
+          .post(
+            Uri.parse('$_baseUrl/v1/diag'),
+            headers: _headers(),
+            body: jsonEncode({
+              'source': 'client:${currentJamDeviceType()}',
+              'event': event,
+              'level': level,
+              'room': _credentials?.code,
+              'pid': _credentials?.participantId,
+              'device': '${currentJamDeviceType()}:$_displayName',
+              if (data != null) 'data': data,
+            }),
+          )
+          .timeout(const Duration(seconds: 5))
+          .then((_) {}, onError: (_) {}),
+    );
   }
 
   String? resolveUidForMediaId(String mediaId) => _uidByMediaId[mediaId];
@@ -711,7 +766,14 @@ class JamBridgeSessionManager extends ChangeNotifier {
   }) async {
     if (!isActive || pictureId.isEmpty) return null;
     final uid = _uidByMediaId[pictureId];
-    if (uid == null) return null;
+    if (uid == null) {
+      sendDiag(
+        'cover_uid_miss',
+        level: 'warn',
+        data: {'picture_id': pictureId, 'map_size': _uidByMediaId.length},
+      );
+      return null;
+    }
     final url = proxyCoverUrlFor(uid, size: size);
     if (url == null) return null;
     try {
@@ -719,10 +781,24 @@ class JamBridgeSessionManager extends ChangeNotifier {
           .get(Uri.parse(url), headers: proxyHeaders)
           .timeout(const Duration(seconds: 10));
       if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+        sendDiag(
+          'cover_proxy_ok',
+          data: {'picture_id': pictureId, 'uid': uid, 'bytes': resp.bodyBytes.length},
+        );
         return resp.bodyBytes;
       }
+      sendDiag(
+        'cover_proxy_http_err',
+        level: 'warn',
+        data: {'picture_id': pictureId, 'uid': uid, 'status': resp.statusCode},
+      );
     } catch (e) {
       logger.output('[JamBridge] proxy cover error: $e');
+      sendDiag(
+        'cover_proxy_exc',
+        level: 'error',
+        data: {'picture_id': pictureId, 'uid': uid, 'err': e.toString()},
+      );
     }
     return null;
   }
@@ -730,31 +806,66 @@ class JamBridgeSessionManager extends ChangeNotifier {
   Future<String> fetchProxyLyricsLrc(String songId) async {
     if (!isActive || songId.isEmpty) return '';
     final uid = _uidByMediaId[songId];
-    if (uid == null) return '';
+    if (uid == null) {
+      sendDiag('lyrics_uid_miss', level: 'warn', data: {'song_id': songId});
+      return '';
+    }
     final url = proxyLyricsUrlFor(uid);
     if (url == null) return '';
     try {
       final resp = await http
           .get(Uri.parse(url), headers: proxyHeaders)
           .timeout(const Duration(seconds: 10));
-      if (resp.statusCode != 200) return '';
+      if (resp.statusCode != 200) {
+        sendDiag(
+          'lyrics_proxy_http_err',
+          level: 'warn',
+          data: {'song_id': songId, 'uid': uid, 'status': resp.statusCode},
+        );
+        return '';
+      }
       final decoded = jsonDecode(resp.body);
       if (decoded is! Map) return '';
       final structured = decoded['structured_lyrics'];
       if (structured is List && structured.isNotEmpty) {
         final lrc = structuredLyricsToLrc(structured);
-        if (lrc.trim().isNotEmpty) return lrc;
+        if (lrc.trim().isNotEmpty) {
+          sendDiag(
+            'lyrics_proxy_ok',
+            data: {'song_id': songId, 'uid': uid, 'kind': 'structured', 'chars': lrc.length},
+          );
+          return lrc;
+        }
       }
       final plain = decoded['lyrics_value']?.toString() ?? '';
+      sendDiag(
+        'lyrics_proxy_ok',
+        data: {'song_id': songId, 'uid': uid, 'kind': 'plain', 'chars': plain.length},
+      );
       return plain;
     } catch (e) {
       logger.output('[JamBridge] proxy lyrics error: $e');
+      sendDiag(
+        'lyrics_proxy_exc',
+        level: 'error',
+        data: {'song_id': songId, 'uid': uid, 'err': e.toString()},
+      );
       return '';
     }
   }
 
   /// Auto-heals transient Cloudflare Tunnel / HTTP stream drops on the guest (max 2 retries per track).
-  void notifyStreamFailure() {
+  void notifyStreamFailure({String reason = 'unknown'}) {
+    sendDiag(
+      'stream_failure',
+      level: 'error',
+      data: {
+        'reason': reason,
+        'uid': _room?.currentTrack?.uid,
+        'pos_ms': audioHandler.getPosition().inMilliseconds,
+        'dur_ms': audioHandler.getCurrentDuration().inMilliseconds,
+      },
+    );
     if (!isActive || !_isConnected || !shouldPlayLocally || isApplyingRemoteState) {
       return;
     }
@@ -777,6 +888,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
           latest.currentTrack?.uid != cur.uid) {
         return;
       }
+      sendDiag('stream_retry', level: 'warn', data: {'uid': cur.uid, 'attempt': _retryCountForUid});
       _lastAppliedTrackUid = null;
       unawaited(_applyRemoteRoom(latest, action: 'retry_stream', actorId: null));
     });
@@ -1269,6 +1381,21 @@ class JamBridgeSessionManager extends ChangeNotifier {
         final expectedMs = anchor.expectedPositionMs(_clockOffsetMs);
         final startMs = expectedMs > 400 ? expectedMs : 0;
 
+        sendDiag(
+          'track_load',
+          data: {
+            'uid': targetTrack.uid,
+            'song_id': targetTrack.songId,
+            'title': targetTrack.title,
+            'source': inLocalLibrary ? 'local_lib' : 'jam_mp3_proxy',
+            'start_ms': startMs,
+            'expected_ms': expectedMs,
+            'playing': anchor.isPlaying,
+            'ntp_ms': _clockOffsetMs,
+            'action': action,
+          },
+        );
+
         await audioHandler.applyJamTrackLoad(
           queue: targetQueue,
           index: snapshot.currentIndex,
@@ -1368,6 +1495,16 @@ class JamBridgeSessionManager extends ChangeNotifier {
       final durMs = r.currentTrack?.durationMs ?? 0;
       if (durMs > 0 && expectedMs >= durMs - 2000) return;
       if ((localMs - expectedMs).abs() >= 420) {
+        sendDiag(
+          'post_open_catchup',
+          data: {
+            'uid': trackUid,
+            'local_ms': localMs,
+            'expected_ms': expectedMs,
+            'attempt': attempt,
+            'did_seek': true,
+          },
+        );
         isApplyingRemoteState = true;
         try {
           await _measuredSeek(expectedMs + _seekCompMs);
@@ -1378,6 +1515,16 @@ class JamBridgeSessionManager extends ChangeNotifier {
           }
         }
       } else {
+        sendDiag(
+          'post_open_catchup',
+          data: {
+            'uid': trackUid,
+            'local_ms': localMs,
+            'expected_ms': expectedMs,
+            'attempt': attempt,
+            'did_seek': false,
+          },
+        );
         _lastSyncAt = DateTime.now();
       }
     });
