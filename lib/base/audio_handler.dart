@@ -150,6 +150,11 @@ class MyAudioHandler extends BaseAudioHandler {
   int? _stallGraceToken;
   bool _stallGraceArming = false;
 
+  // Monotonic high-resolution clock for <2ms interpolated/live Jam audio position between mpv status ticks.
+  final Stopwatch _posStopwatch = Stopwatch()..start();
+  Duration _lastMpvPos = Duration.zero;
+  int _lastMpvPosUs = 0;
+
   MyAudioHandler() {
     // avoid reading .lrc files & tune initial network cache wait to 0.5s for fast Jam track starts
     (_player.platform as NativePlayer).setProperty('sub-auto', 'no');
@@ -220,7 +225,11 @@ class MyAudioHandler extends BaseAudioHandler {
       layersManager.updateBackground();
     });
 
-    _player.stream.position.listen(_updateCurrentLyricIndex);
+    _player.stream.position.listen((pos) {
+      _lastMpvPos = pos;
+      _lastMpvPosUs = _posStopwatch.elapsedMicroseconds;
+      _updateCurrentLyricIndex(pos);
+    });
 
     // iOS: hold a background task for the whole buffering phase (including
     // mid-song stalls on weak network) so the process is not suspended before
@@ -984,6 +993,8 @@ class MyAudioHandler extends BaseAudioHandler {
         return;
       }
 
+      _lastMpvPos = startPosition;
+      _lastMpvPosUs = 0;
       await _player.setRate(1.0);
       await _player.open(
         Media(
@@ -1030,6 +1041,7 @@ class MyAudioHandler extends BaseAudioHandler {
 
   Future<void> pauseLocalOnly() async {
     _player.pause();
+    _lastMpvPosUs = 0;
     await updateIsPlaying(false);
     updatePlaybackState();
     _positionTimer?.cancel();
@@ -1038,6 +1050,8 @@ class MyAudioHandler extends BaseAudioHandler {
   }
 
   Future<void> seekLocalOnly(Duration position) async {
+    _lastMpvPos = position;
+    _lastMpvPosUs = _posStopwatch.elapsedMicroseconds;
     updatePlaybackState(postion: position);
     await _player.seek(position);
     await Future.delayed(const Duration(milliseconds: 50));
@@ -1113,6 +1127,47 @@ class MyAudioHandler extends BaseAudioHandler {
 
   Duration getPosition() {
     return _player.state.position;
+  }
+
+  /// Synchronous monotonic interpolation between libmpv `time-pos` events (<5ms resolution, 0 FFI cost).
+  int getInterpolatedPositionMs() {
+    if (!isPlayingNotifier.value ||
+        loadingSong ||
+        isBuffering ||
+        _lastMpvPosUs <= 0) {
+      return _player.state.position.inMilliseconds;
+    }
+    final deltaMs = ((_posStopwatch.elapsedMicroseconds - _lastMpvPosUs) ~/ 1000)
+        .clamp(0, 600);
+    final est = _lastMpvPos.inMilliseconds + deltaMs;
+    final durMs = _player.state.duration.inMilliseconds;
+    return durMs > 0 ? est.clamp(0, durMs) : est;
+  }
+
+  /// Queries libmpv's instantaneous `time-pos` (`audio_pts - ao_delay`) directly in microseconds,
+  /// eliminating the 300-500ms audio-only status tick quantization lag during Jam sync!
+  Future<int> getLivePositionMs() async {
+    if (isPlayingNotifier.value &&
+        !loadingSong &&
+        !isBuffering &&
+        _player.state.duration > Duration.zero) {
+      try {
+        final raw = await (_player.platform as NativePlayer).getProperty(
+          'time-pos',
+          waitForInitialization: false,
+        );
+        if (raw.isNotEmpty) {
+          final sec = double.tryParse(raw);
+          if (sec != null && sec.isFinite && sec >= 0) {
+            final exactMs = (sec * 1000.0).round();
+            _lastMpvPos = Duration(milliseconds: exactMs);
+            _lastMpvPosUs = _posStopwatch.elapsedMicroseconds;
+            return exactMs;
+          }
+        }
+      } catch (_) {}
+    }
+    return getInterpolatedPositionMs();
   }
 
   Duration getCurrentDuration() {
