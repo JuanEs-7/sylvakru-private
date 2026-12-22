@@ -1538,8 +1538,6 @@ class JamBridgeSessionManager extends ChangeNotifier {
           return;
         }
 
-        final expectedMs = anchor.expectedPositionMs(_clockOffsetMs);
-
         if (anchor.isPlaying) {
           if (!isPlayingNotifier.value) {
             await audioHandler.playLocalOnly();
