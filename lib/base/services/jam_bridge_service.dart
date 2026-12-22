@@ -57,7 +57,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
   String? _lastAppliedTrackUid;
   int _applyGeneration = 0;
   DateTime _lastSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
-  int _seekLeadMs = 700;
+  int _seekLeadMs = 280;
 
   /// Lightweight badge notifier so full-screen shader/blur views (PlayBar, LyricsPage, Sidebar)
   /// ONLY rebuild when active state, online count, or room code changes — never on pings, seeks, or queue edits.
@@ -379,6 +379,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
     final playing = initialTracks.isNotEmpty && isPlayingNotifier.value;
 
     try {
+      final tReqStart = DateTime.now().millisecondsSinceEpoch;
       final resp = await http
           .post(
             Uri.parse('$_baseUrl/v1/rooms'),
@@ -398,19 +399,20 @@ class JamBridgeSessionManager extends ChangeNotifier {
             }),
           )
           .timeout(const Duration(seconds: 15));
+      final tReqEnd = DateTime.now().millisecondsSinceEpoch;
       if (resp.statusCode != 200) {
         throw _httpError(resp);
       }
       final creds = JamSessionCredentialsDto.fromJson(
         jsonDecode(resp.body) as Map<String, dynamic>,
       );
+      _seedClockFromRest(creds.room.serverTimeMs, tReqStart, tReqEnd);
       _credentials = creds;
       _room = creds.room;
       _rebuildMediaIndex();
       _lastAppliedStateVersion = creds.room.stateVersion;
       _lastAppliedTrackUid = creds.room.currentTrack?.uid;
       _suppressNextWelcomeApply = true;
-      _hasCalibratedClock = false;
       await _openWebSocket(creds, applyInitialSnapshot: false);
       sendDiag('jam_started', data: {'code': creds.code, 'q_len': creds.room.queue.length});
       showCenterMessage('Jam started — ${formatDisplayCode(creds.code)}');
@@ -449,7 +451,6 @@ class JamBridgeSessionManager extends ChangeNotifier {
       _lastAppliedStateVersion = 0;
       _lastAppliedTrackUid = null;
       _suppressNextWelcomeApply = false;
-      _hasCalibratedClock = false;
       await _openWebSocket(creds, applyInitialSnapshot: true);
       sendDiag('jam_joined', data: {'code': creds.code, 'q_len': creds.room.queue.length});
       showCenterMessage('Joined Jam — ${creds.room.name}');
@@ -460,11 +461,19 @@ class JamBridgeSessionManager extends ChangeNotifier {
     }
   }
 
+  void _seedClockFromRest(int serverTimeMs, int t1Ms, int t4Ms) {
+    if (serverTimeMs <= 0) return;
+    final midLocal = (t1Ms + t4Ms) ~/ 2;
+    _clockOffsetMs = serverTimeMs - midLocal;
+    _hasCalibratedClock = true;
+  }
+
   Future<JamSessionCredentialsDto> _postJoin(
     String cleanCode,
     String name, {
     String? participantToken,
   }) async {
+    final tReqStart = DateTime.now().millisecondsSinceEpoch;
     final resp = await http
         .post(
           Uri.parse('$_baseUrl/v1/rooms/$cleanCode/join'),
@@ -476,12 +485,15 @@ class JamBridgeSessionManager extends ChangeNotifier {
           }),
         )
         .timeout(const Duration(seconds: 15));
+    final tReqEnd = DateTime.now().millisecondsSinceEpoch;
     if (resp.statusCode != 200) {
       throw _httpError(resp);
     }
-    return JamSessionCredentialsDto.fromJson(
+    final creds = JamSessionCredentialsDto.fromJson(
       jsonDecode(resp.body) as Map<String, dynamic>,
     );
+    _seedClockFromRest(creds.room.serverTimeMs, tReqStart, tReqEnd);
+    return creds;
   }
 
   Future<void> leaveJam({bool silent = false}) async {
@@ -878,12 +890,13 @@ class JamBridgeSessionManager extends ChangeNotifier {
       _retryTrackUid = cur.uid;
       _retryCountForUid = 0;
     }
-    if (_retryCountForUid >= 2) return;
+    if (_retryCountForUid >= 3) return;
     _retryCountForUid++;
     final attemptNum = _retryCountForUid;
+    final retryDelayMs = attemptNum == 1 ? 700 : (attemptNum == 2 ? 1200 : 1500);
     _streamRetryTimer?.cancel();
     _streamRetryTimer = Timer(
-      Duration(milliseconds: attemptNum == 1 ? 850 : 1400),
+      Duration(milliseconds: retryDelayMs),
       () {
         _streamRetryTimer = null;
         final latest = _room;
@@ -899,7 +912,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
           data: {
             'uid': cur.uid,
             'attempt': attemptNum,
-            'fallback_fmt': attemptNum >= 1 ? 'raw' : 'jam_mp3',
+            'fallback_fmt': attemptNum >= 3 ? 'raw' : 'jam_mp3',
           },
         );
         _lastAppliedTrackUid = null;
@@ -928,10 +941,15 @@ class JamBridgeSessionManager extends ChangeNotifier {
     _postOpenSyncTimer = null;
     _seekCalibrateTimer?.cancel();
     _seekCalibrateTimer = null;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final posMs = shouldPlayLocally
         ? audioHandler.getPosition().inMilliseconds.clamp(0, 86400000)
         : (_room?.playback.expectedPositionMs(_clockOffsetMs) ?? 0);
-    _sendWs({'type': 'playback_play', 'position_ms': posMs});
+    _sendWs({
+      'type': 'playback_play',
+      'position_ms': posMs,
+      if (_hasCalibratedClock) 'client_server_time_ms': nowMs + _clockOffsetMs,
+    });
     _lastSyncAt = DateTime.now();
     return !shouldPlayLocally;
   }
@@ -964,12 +982,35 @@ class JamBridgeSessionManager extends ChangeNotifier {
     _postOpenSyncTimer = null;
     _seekCalibrateTimer?.cancel();
     _seekCalibrateTimer = null;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     _sendWs({
       'type': 'playback_seek',
       'position_ms': position.inMilliseconds.clamp(0, 86400000),
+      if (_hasCalibratedClock) 'client_server_time_ms': nowMs + _clockOffsetMs,
     });
     _lastSyncAt = DateTime.now();
     return !shouldPlayLocally;
+  }
+
+  void _broadcastHostSpeakerAnchor(int localPosMs, {required String reason}) {
+    if (!isActive || !_isConnected || !isHost) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final safePos = localPosMs.clamp(0, 86400000);
+    _sendWs({
+      'type': 'playback_play',
+      'position_ms': safePos,
+      if (_hasCalibratedClock) 'client_server_time_ms': nowMs + _clockOffsetMs,
+    });
+    _lastSyncAt = DateTime.now();
+    sendDiag(
+      'host_anchor_broadcast',
+      data: {
+        'reason': reason,
+        'uid': _room?.currentTrack?.uid,
+        'pos_ms': safePos,
+        'ntp_ms': _clockOffsetMs,
+      },
+    );
   }
 
   bool interceptLocalSkipToNext() {
@@ -1105,7 +1146,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
         (_) => _sendClockPing(),
       );
       _driftTimer = Timer.periodic(
-        const Duration(seconds: 12),
+        const Duration(seconds: 5),
         (_) => _checkDrift(),
       );
 
@@ -1383,6 +1424,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
           actorId != null &&
           actorId == _credentials?.participantId &&
           (action == 'playback_play' ||
+              action == 'playback_anchor_sync' ||
               action == 'playback_pause' ||
               action == 'playback_seek')) {
         playQueue = targetQueue;
@@ -1402,19 +1444,24 @@ class JamBridgeSessionManager extends ChangeNotifier {
         final useRawFallback =
             action == 'retry_stream' &&
             _retryTrackUid == targetTrack.uid &&
-            _retryCountForUid >= 1;
+            _retryCountForUid >= 3;
         final proxyFormat = useRawFallback ? 'raw' : 'jam_mp3';
         final proxyUrl = inLocalLibrary
             ? null
             : proxyStreamUrlFor(targetTrack.uid, format: proxyFormat);
+        final amHost = _credentials?.participantId == snapshot.hostId;
+        final isFreshHostTrack =
+            amHost &&
+            anchor.anchorPositionMs < 1500 &&
+            action != 'welcome' &&
+            action != 'join' &&
+            action != 'retry_stream';
         final expectedMs = anchor.expectedPositionMs(_clockOffsetMs);
         final maxStartMs = targetTrack.durationMs > 800
             ? targetTrack.durationMs - 500
             : 86400000;
-        final startMs = expectedMs > 400
-            ? (anchor.isPlaying
-                      ? (expectedMs + _seekLeadMs)
-                      : expectedMs)
+        final startMs = (!isFreshHostTrack && expectedMs > 400)
+            ? (anchor.isPlaying ? (expectedMs + _seekLeadMs) : expectedMs)
                   .clamp(0, maxStartMs)
             : 0;
 
@@ -1431,6 +1478,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
             'expected_ms': expectedMs,
             'lead_ms': _seekLeadMs,
             'playing': anchor.isPlaying,
+            'host_fresh': isFreshHostTrack,
             'ntp_ms': _clockOffsetMs,
             'action': action,
           },
@@ -1447,7 +1495,13 @@ class JamBridgeSessionManager extends ChangeNotifier {
         _lastSyncAt = DateTime.now();
 
         if (anchor.isPlaying && snapshot.mode == JamMode.syncedListen) {
-          _schedulePostOpenCatchup(gen: gen, trackUid: targetTrack.uid, attempt: 1);
+          _schedulePostOpenCatchup(
+            gen: gen,
+            trackUid: targetTrack.uid,
+            attempt: 1,
+            prevLocalMs: -1,
+            isFreshHostTrack: isFreshHostTrack,
+          );
         }
       } else {
         // Same track: update queue in place without re-opening the stream
@@ -1456,6 +1510,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
 
         final isPlaybackEvent =
             action == 'playback_play' ||
+            action == 'playback_anchor_sync' ||
             action == 'playback_pause' ||
             action == 'playback_seek' ||
             action == 'playback_prev' ||
@@ -1474,9 +1529,22 @@ class JamBridgeSessionManager extends ChangeNotifier {
             await audioHandler.playLocalOnly();
           }
           if (gen != _applyGeneration) return;
+          // If the stream is still opening/buffering, re-arm post-open catchup instead of seeking into a frozen decoder!
+          if (loadingSong || audioHandler.isBuffering || localMs < 200) {
+            if (snapshot.mode == JamMode.syncedListen) {
+              _schedulePostOpenCatchup(
+                gen: gen,
+                trackUid: targetTrack.uid,
+                attempt: 1,
+                prevLocalMs: -1,
+                isFreshHostTrack: false,
+              );
+            }
+            return;
+          }
           if (action == 'playback_seek' ||
               action == 'playback_prev' ||
-              (localMs - expectedMs).abs() > 320) {
+              (localMs - expectedMs).abs() >= 220) {
             await _syncedSeek(
               anchor: anchor,
               trackUid: targetTrack.uid,
@@ -1506,15 +1574,19 @@ class JamBridgeSessionManager extends ChangeNotifier {
     }
   }
 
-  /// Waits until `mpv` finishes initial buffering (up to ~11s on large FLACs over tunnel) and
-  /// performs ONE accurate catch-up seek to lock in sync immediately after audio starts flowing.
+  /// Waits until `mpv` genuinely starts advancing PCM audio (`localMs >= prevLocalMs + 80`) —
+  /// avoiding premature seeks while `state.position` is frozen at `start_ms`!
+  /// If this device is the Host starting a fresh track, broadcasts its true hardware speaker anchor;
+  /// otherwise aligns once to the room anchor within <100ms.
   void _schedulePostOpenCatchup({
     required int gen,
     required String trackUid,
     required int attempt,
+    required int prevLocalMs,
+    required bool isFreshHostTrack,
   }) {
     _postOpenSyncTimer?.cancel();
-    _postOpenSyncTimer = Timer(const Duration(milliseconds: 450), () async {
+    _postOpenSyncTimer = Timer(const Duration(milliseconds: 300), () async {
       _postOpenSyncTimer = null;
       if (gen != _applyGeneration || !isActive || !shouldPlayLocally) return;
       final r = _room;
@@ -1524,24 +1596,37 @@ class JamBridgeSessionManager extends ChangeNotifier {
         return;
       }
       final localMs = audioHandler.getPosition().inMilliseconds;
+      final isAdvancing = prevLocalMs >= 0 && (localMs >= prevLocalMs + 75);
       if (loadingSong ||
           audioHandler.isBuffering ||
           !isPlayingNotifier.value ||
-          localMs < 200) {
-        if (attempt < 24) {
+          localMs < 150 ||
+          !isAdvancing) {
+        if (attempt < 45) {
           _schedulePostOpenCatchup(
             gen: gen,
             trackUid: trackUid,
             attempt: attempt + 1,
+            prevLocalMs: (!loadingSong && !audioHandler.isBuffering && isPlayingNotifier.value)
+                ? localMs
+                : -1,
+            isFreshHostTrack: isFreshHostTrack,
           );
         }
         return;
       }
+
+      // Host fresh track start: lock the room's clock directly to the Host's real speaker without chopping intro!
+      if (isFreshHostTrack && isHost) {
+        _broadcastHostSpeakerAnchor(localMs, reason: 'track_start');
+        return;
+      }
+
       final expectedMs = r.playback.expectedPositionMs(_clockOffsetMs);
       final durMs = r.currentTrack?.durationMs ?? 0;
       if (durMs > 0 && expectedMs >= durMs - 2000) return;
       final diffMs = expectedMs - localMs;
-      if (diffMs.abs() >= 180) {
+      if (diffMs.abs() >= 160) {
         sendDiag(
           'post_open_catchup',
           data: {
@@ -1588,7 +1673,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
   }
 
   /// Closed-loop seek that accounts for end-to-end HTTP Range + audio pipeline refill latency (`_seekLeadMs`)
-  /// and measures actual post-seek residual error 1.4s later to self-calibrate within <100ms.
+  /// and measures actual post-seek residual error 1.2s later once audio is genuinely advancing.
   Future<void> _syncedSeek({
     required JamPlaybackAnchorDto anchor,
     required String trackUid,
@@ -1605,7 +1690,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
     await audioHandler.seekLocalOnly(Duration(milliseconds: safeMs));
     _lastSyncAt = DateTime.now();
 
-    _seekCalibrateTimer = Timer(const Duration(milliseconds: 1400), () async {
+    _seekCalibrateTimer = Timer(const Duration(milliseconds: 1250), () async {
       _seekCalibrateTimer = null;
       if (gen != _applyGeneration || !isActive || !shouldPlayLocally) return;
       final r = _room;
@@ -1617,12 +1702,13 @@ class JamBridgeSessionManager extends ChangeNotifier {
           !isPlayingNotifier.value) {
         return;
       }
-      final nowExp = r.playback.expectedPositionMs(_clockOffsetMs);
       final nowLocal = audioHandler.getPosition().inMilliseconds;
-      if (nowLocal < 250) return;
+      // Ignore calibration if position is still frozen right at safeMs (e.g. slow Range seek still in progress)
+      if (nowLocal < 250 || (nowLocal - safeMs).abs() < 60) return;
+      final nowExp = r.playback.expectedPositionMs(_clockOffsetMs);
       final residual = nowExp - nowLocal;
-      if (residual.abs() < 2600) {
-        _seekLeadMs = (_seekLeadMs + (residual * 0.75).round()).clamp(80, 1800);
+      if (residual.abs() < 1800) {
+        _seekLeadMs = (_seekLeadMs + (residual * 0.65).round()).clamp(80, 950);
       }
       final trackDur = r.currentTrack?.durationMs ?? durMs;
       final nearEnd = trackDur > 0 && nowExp >= trackDur - 2200;
@@ -1673,8 +1759,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
         _seekCalibrateTimer != null) {
       return;
     }
-    // Gentle drift recovery: 12s cooldown, 900ms threshold, ZERO setRate DSP burn
-    if (DateTime.now().difference(_lastSyncAt).inMilliseconds < 12000) {
+    if (DateTime.now().difference(_lastSyncAt).inMilliseconds < 7000) {
       return;
     }
 
@@ -1685,8 +1770,19 @@ class JamBridgeSessionManager extends ChangeNotifier {
     }
 
     final localMs = audioHandler.getPosition().inMilliseconds;
-    if (localMs < 1500) return;
-    if ((localMs - expectedMs).abs() < 900) {
+    if (localMs < 1200) return;
+    final diffMs = expectedMs - localMs;
+
+    // Host is the authoritative real-world speaker clock: if Host buffered briefly (>=200ms),
+    // re-anchor the room to Host's speaker (0ms stutter on Host!) so Guests follow Host seamlessly.
+    if (isHost) {
+      if (diffMs.abs() >= 200) {
+        _broadcastHostSpeakerAnchor(localMs, reason: 'host_drift_reanchor');
+      }
+      return;
+    }
+
+    if (diffMs.abs() < 260) {
       return;
     }
 
@@ -1696,6 +1792,7 @@ class JamBridgeSessionManager extends ChangeNotifier {
         'uid': r.currentTrack?.uid,
         'local_ms': localMs,
         'expected_ms': expectedMs,
+        'diff_ms': diffMs,
         'lead_ms': _seekLeadMs,
       },
     );
